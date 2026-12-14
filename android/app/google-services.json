@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "598422180793",
+    "project_id": "onbirlik-team",
+    "storage_bucket": "onbirlik-team.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:598422180793:android:fd399e79349312bfc25c68",
+        "android_client_info": {
+          "package_name": "com.onbirlik.onbirlik"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDuWp0nCdSiX94PL8HhrrF8UQConGk0IXE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
