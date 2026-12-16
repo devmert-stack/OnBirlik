@@ -23,9 +23,10 @@ class LigHatasi implements Exception {
 class LigServisi {
   LigServisi._();
 
-  static const maxUye = 5;
+  static const maxUye = 20;
   static const baslangicButcesi = 100.0;
-  static const kadroSiniri = 15;
+  static const kadroSiniri = 20;
+  static const magazaBaslangicAdedi = 50;
 
   static const _kodHarfleri = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -43,9 +44,288 @@ class LigServisi {
     ).join();
   }
 
-  static VeriHaritasi _yeniTakim(String ad) => {
+  /// Seçilen dizilişe göre gereken mevki dağılımını döndürür (toplam 11 oyuncu).
+  static Map<String, int> dizilisMevkiDagilimi(String dizilis) {
+    return switch (dizilis) {
+      '4-3-3' => const {'kaleci': 1, 'defans': 4, 'ortaSaha': 3, 'forvet': 3},
+      '4-2-3-1' => const {'kaleci': 1, 'defans': 4, 'ortaSaha': 5, 'forvet': 1},
+      '3-5-2' => const {'kaleci': 1, 'defans': 3, 'ortaSaha': 5, 'forvet': 2},
+      '5-3-2' => const {'kaleci': 1, 'defans': 5, 'ortaSaha': 3, 'forvet': 2},
+      _ => const {'kaleci': 1, 'defans': 4, 'ortaSaha': 4, 'forvet': 2},
+    };
+  }
+
+  /// Kullanıcı profilini ve kayıtlı dizilişini gerçek zamanlı dinler.
+  static Stream<LigBelgesi> kullaniciProfiliStream() {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return const Stream.empty();
+    return _db.collection('users').doc(user.uid).snapshots();
+  }
+
+  /// Kullanıcının mağaza havuzunda oyuncu yoksa 50-60 güç aralığında 50 oyuncu yükler.
+  static Future<void> kullaniciMagazaHavuzuHazirla(String uid) async {
+    final magazaRef =
+        _db.collection('users').doc(uid).collection('magazaHavuzu');
+    final mevcut = await magazaRef.limit(1).get();
+    if (mevcut.docs.isNotEmpty) return;
+
+    final uretici = OyuncuUretici(seed: Random().nextInt(1 << 30));
+    final havuz = uretici.magazaHavuzuUret(
+      adet: magazaBaslangicAdedi,
+      minGuc: 50,
+      maxGuc: 60,
+    );
+
+    final batch = _db.batch();
+    for (final o in havuz) {
+      final oMap = o.copyWith(takimiSil: true).toMap();
+      oMap['gol'] = 0;
+      oMap['sariKart'] = 0;
+      oMap['kirmiziKart'] = 0;
+      batch.set(magazaRef.doc(o.id), oMap);
+    }
+    await batch.commit();
+  }
+
+  /// Hesap açıldığında profili, başlangıç 11'ini ve mağazadaki 50 oyuncuyu hazırlar.
+  static Future<void> kullaniciProfiliHazirla({
+    required String uid,
+    String? kullaniciAdi,
+    String? email,
+    String? seciliDizilis,
+  }) async {
+    final ref = _db.collection('users').doc(uid);
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      final data = snap.data() ?? <String, dynamic>{};
+      final guncel = <String, dynamic>{};
+      if (kullaniciAdi != null && kullaniciAdi.trim().isNotEmpty) {
+        guncel['kullaniciAdi'] = kullaniciAdi.trim();
+      }
+      if (email != null && email.trim().isNotEmpty) {
+        guncel['email'] = email.trim();
+      }
+      if (seciliDizilis != null && seciliDizilis.trim().isNotEmpty) {
+        guncel['seciliDizilis'] = seciliDizilis.trim();
+      }
+      if (!snap.exists || data['birlik'] == null) {
+        guncel['birlik'] = baslangicButcesi;
+      }
+      if (!snap.exists || data['tutorialGoruldu'] == null) {
+        guncel['tutorialGoruldu'] = false;
+      }
+      if (!snap.exists) {
+        guncel['olusturma'] = FieldValue.serverTimestamp();
+      }
+      if (guncel.isNotEmpty) {
+        tx.set(ref, guncel, SetOptions(merge: true));
+      }
+    });
+
+    await kullaniciMagazaHavuzuHazirla(uid);
+
+    final aktifDizilis =
+        (seciliDizilis != null && seciliDizilis.trim().isNotEmpty)
+            ? seciliDizilis.trim()
+            : null;
+    if (aktifDizilis != null) {
+      final baslangicKadroSnap = await ref.collection('baslangicKadrosu').get();
+      if (baslangicKadroSnap.docs.isEmpty) {
+        final onBirOyuncu = _diziliseGoreOnBirUret(aktifDizilis);
+        final batch = _db.batch();
+        for (final o in onBirOyuncu) {
+          final oMap = o.toMap();
+          oMap['takimId'] = uid;
+          oMap['gol'] = 0;
+          oMap['sariKart'] = 0;
+          oMap['kirmiziKart'] = 0;
+          batch.set(ref.collection('baslangicKadrosu').doc(o.id), oMap);
+        }
+        await batch.commit();
+      }
+    }
+  }
+
+  /// Seçili dizilişin mevki dağılımına birebir uyan 11 oyuncu üretir.
+  static List<Oyuncu> _diziliseGoreOnBirUret(String dizilis) {
+    final dagilim = dizilisMevkiDagilimi(dizilis);
+    final uretici = OyuncuUretici(seed: Random().nextInt(1 << 30));
+    final havuz = uretici.havuzUret();
+    final secilenler = <Oyuncu>[];
+    final kullanilanIds = <String>{};
+
+    bool mevkiUygun(String hedef, Oyuncu o) {
+      final m = o.mevki.name.toLowerCase();
+      if (hedef == 'kaleci') return m.contains('kale');
+      if (hedef == 'defans') return m.contains('defan');
+      if (hedef == 'ortaSaha') return m.contains('orta');
+      if (hedef == 'forvet') return m.contains('forvet');
+      return false;
+    }
+
+    for (final entry in dagilim.entries) {
+      var kalan = entry.value;
+      for (final o in havuz) {
+        if (kalan <= 0) break;
+        if (kullanilanIds.contains(o.id)) continue;
+        if (mevkiUygun(entry.key, o)) {
+          kullanilanIds.add(o.id);
+          secilenler.add(o);
+          kalan--;
+        }
+      }
+    }
+
+    for (final o in havuz) {
+      if (secilenler.length >= 11) break;
+      if (kullanilanIds.contains(o.id)) continue;
+      kullanilanIds.add(o.id);
+      secilenler.add(o);
+    }
+
+    return secilenler;
+  }
+
+  /// Dizilişi veritabanına kaydeder; kadro boşsa seçilen dizilişe göre 11 oyuncuyu atar.
+  static Future<void> dizilisKaydetVeKadroHazirla({
+    required String ligId,
+    required String dizilis,
+    bool kadroBosIseOnBirVer = true,
+  }) async {
+    final uid = _uid;
+    final userRef = _db.collection('users').doc(uid);
+
+    await userRef.set(
+      {'seciliDizilis': dizilis},
+      SetOptions(merge: true),
+    );
+
+    if (ligId.trim().isEmpty) {
+      if (kadroBosIseOnBirVer) {
+        final kisiselSnap = await userRef.collection('baslangicKadrosu').get();
+        if (kisiselSnap.docs.isEmpty) {
+          final onBir = _diziliseGoreOnBirUret(dizilis);
+          final batch = _db.batch();
+          for (final o in onBir) {
+            final oMap = o.toMap();
+            oMap['takimId'] = uid;
+            oMap['gol'] = 0;
+            oMap['sariKart'] = 0;
+            oMap['kirmiziKart'] = 0;
+            batch.set(userRef.collection('baslangicKadrosu').doc(o.id), oMap);
+          }
+          await batch.commit();
+        }
+      }
+      return;
+    }
+
+    final ligRef = _ligler.doc(ligId);
+    final takimRef = ligRef.collection('takimlar').doc(uid);
+    final takimSnap = await takimRef.get();
+
+    final batch = _db.batch();
+    if (!takimSnap.exists) {
+      batch.set(takimRef, {
+        ..._yeniTakim('Takımım', butce: baslangicButcesi),
+        'dizilis': dizilis,
+      });
+    } else {
+      batch.update(takimRef, {'dizilis': dizilis});
+    }
+
+    final mevcutKadroSnap = await ligRef
+        .collection('oyuncular')
+        .where('takimId', isEqualTo: uid)
+        .get();
+
+    if (kadroBosIseOnBirVer && mevcutKadroSnap.docs.isEmpty) {
+      final dagilim = dizilisMevkiDagilimi(dizilis);
+      final serbestSnap = await ligRef
+          .collection('oyuncular')
+          .where('takimId', isNull: true)
+          .get();
+
+      final secilenIdler = <String>[];
+      final kullanilanDocIds = <String>{};
+
+      bool mevkiUygun(String mevkiAdi, dynamic rawMevki) {
+        final m = (rawMevki ?? '').toString().toLowerCase();
+        if (mevkiAdi == 'kaleci') {
+          return m == 'kaleci' || m.contains('kale') || m == 'kl';
+        }
+        if (mevkiAdi == 'defans') {
+          return m == 'defans' || m.contains('defan') || m == 'def';
+        }
+        if (mevkiAdi == 'ortaSaha') {
+          return m == 'ortasaha' || m.contains('orta') || m == 'os';
+        }
+        if (mevkiAdi == 'forvet') {
+          return m == 'forvet' || m.contains('forvet') || m == 'for';
+        }
+        return false;
+      }
+
+      for (final entry in dagilim.entries) {
+        var adet = entry.value;
+        for (final doc in serbestSnap.docs) {
+          if (adet <= 0) break;
+          if (kullanilanDocIds.contains(doc.id)) continue;
+          if (mevkiUygun(entry.key, doc.data()['mevki'])) {
+            kullanilanDocIds.add(doc.id);
+            secilenIdler.add(doc.id);
+            batch.update(doc.reference, {'takimId': uid});
+            adet--;
+          }
+        }
+      }
+
+      for (final doc in serbestSnap.docs) {
+        if (secilenIdler.length >= 11) break;
+        if (kullanilanDocIds.contains(doc.id)) continue;
+        kullanilanDocIds.add(doc.id);
+        secilenIdler.add(doc.id);
+        batch.update(doc.reference, {'takimId': uid});
+      }
+
+      if (secilenIdler.length < 11) {
+        final uretilenler = _diziliseGoreOnBirUret(dizilis);
+        for (final o in uretilenler) {
+          if (secilenIdler.length >= 11) break;
+          if (kullanilanDocIds.contains(o.id)) continue;
+          final oMap = o.toMap();
+          oMap['takimId'] = uid;
+          oMap['gol'] = 0;
+          oMap['sariKart'] = 0;
+          oMap['kirmiziKart'] = 0;
+          kullanilanDocIds.add(o.id);
+          secilenIdler.add(o.id);
+          batch.set(ligRef.collection('oyuncular').doc(o.id), oMap);
+        }
+      }
+
+      batch.set(
+        takimRef,
+        {
+          'dizilis': dizilis,
+          'kadro': secilenIdler,
+        },
+        SetOptions(merge: true),
+      );
+    }
+
+    await batch.commit();
+  }
+
+  static VeriHaritasi _yeniTakim(
+    String ad, {
+    double butce = 0.0,
+    String dizilis = '4-4-2',
+  }) =>
+      {
         'ad': ad,
-        'butce': baslangicButcesi,
+        'butce': butce,
+        'dizilis': dizilis,
         'kadro': <String>[],
       };
 
@@ -64,6 +344,10 @@ class LigServisi {
     }
 
     final uid = _uid;
+    final userSnap = await _db.collection('users').doc(uid).get();
+    final kayitliDizilis =
+        (userSnap.data()?['seciliDizilis'] ?? '4-4-2').toString();
+
     final ligRef = _ligler.doc();
     final havuz = OyuncuUretici(seed: Random().nextInt(1 << 30)).havuzUret();
 
@@ -81,7 +365,10 @@ class LigServisi {
       'uyeler': {uid: takimAdi},
       'olusturma': FieldValue.serverTimestamp(),
     });
-    batch.set(ligRef.collection('takimlar').doc(uid), _yeniTakim(takimAdi));
+    batch.set(
+      ligRef.collection('takimlar').doc(uid),
+      _yeniTakim(takimAdi, dizilis: kayitliDizilis),
+    );
     for (final o in havuz) {
       final oMap = o.toMap();
       oMap['gol'] = 0;
@@ -90,6 +377,13 @@ class LigServisi {
       batch.set(ligRef.collection('oyuncular').doc(o.id), oMap);
     }
     await batch.commit();
+
+    await dizilisKaydetVeKadroHazirla(
+      ligId: ligRef.id,
+      dizilis: kayitliDizilis,
+      kadroBosIseOnBirVer: true,
+    );
+
     return ligRef.id;
   }
 
@@ -109,8 +403,12 @@ class LigServisi {
     required String ligId,
     required String takimAdi,
   }) async {
+    if (ligId.trim().isEmpty) throw LigHatasi('Geçersiz lig kimliği.');
     final uid = _uid;
     final ref = _ligler.doc(ligId);
+    final userSnap = await _db.collection('users').doc(uid).get();
+    final kayitliDizilis =
+        (userSnap.data()?['seciliDizilis'] ?? '4-4-2').toString();
 
     await _db.runTransaction((tx) async {
       final snap = await tx.get(ref);
@@ -130,12 +428,23 @@ class LigServisi {
         'uyeIdleri': FieldValue.arrayUnion([uid]),
         'uyeler.$uid': takimAdi,
       });
-      tx.set(ref.collection('takimlar').doc(uid), _yeniTakim(takimAdi));
+      tx.set(
+        ref.collection('takimlar').doc(uid),
+        _yeniTakim(takimAdi, dizilis: kayitliDizilis),
+      );
     });
+
+    await dizilisKaydetVeKadroHazirla(
+      ligId: ref.id,
+      dizilis: kayitliDizilis,
+      kadroBosIseOnBirVer: true,
+    );
+
     return ref.id;
   }
 
   static Future<void> ligdenAyril(String ligId) async {
+    if (ligId.trim().isEmpty) return;
     final uid = _uid;
     final ligRef = _ligler.doc(ligId);
     final ligSnap = await ligRef.get();
@@ -189,7 +498,6 @@ class LigServisi {
     await batch.commit();
   }
 
-  /// Önce şifreyle yeniden doğrular, liglerden çıkar, sonra hesabı siler.
   static Future<void> hesabiSil(String sifre) async {
     final user = FirebaseAuth.instance.currentUser!;
     await user.reauthenticateWithCredential(
@@ -200,6 +508,19 @@ class LigServisi {
     for (final lig in ligler.docs) {
       await ligdenAyril(lig.id);
     }
+    final userRef = _db.collection('users').doc(user.uid);
+    final altKoleksiyonlar = await Future.wait([
+      userRef.collection('baslangicKadrosu').get(),
+      userRef.collection('magazaHavuzu').get(),
+    ]);
+    final batch = _db.batch();
+    for (final snap in altKoleksiyonlar) {
+      for (final doc in snap.docs) {
+        batch.delete(doc.reference);
+      }
+    }
+    batch.delete(userRef);
+    await batch.commit();
     await user.delete();
   }
 
@@ -208,6 +529,49 @@ class LigServisi {
     required String oyuncuId,
   }) async {
     final uid = _uid;
+
+    // Ligsiz mod: kullanıcının kişisel bütçesi ve mağaza havuzundan transfer
+    if (ligId.trim().isEmpty) {
+      final userRef = _db.collection('users').doc(uid);
+      final oyuncuRef = userRef.collection('magazaHavuzu').doc(oyuncuId);
+      final kadroRef = userRef.collection('baslangicKadrosu');
+
+      await _db.runTransaction((tx) async {
+        final userSnap = await tx.get(userRef);
+        final oyuncuSnap = await tx.get(oyuncuRef);
+        final kadroSnap = await kadroRef.get();
+
+        final oyuncu = oyuncuSnap.data();
+        final userData = userSnap.data() ?? <String, dynamic>{};
+
+        if (oyuncu == null) throw LigHatasi('Oyuncu bulunamadı.');
+        if (oyuncu['takimId'] != null) {
+          throw LigHatasi('Bu oyuncu zaten kadrona katıldı.');
+        }
+        if (kadroSnap.docs.length >= kadroSiniri) {
+          throw LigHatasi('Kadro dolu (en fazla $kadroSiniri oyuncu).');
+        }
+
+        final butce =
+            ((userData['birlik'] ?? userData['butce']) as num?)?.toDouble() ??
+                baslangicButcesi;
+        final fiyat = (oyuncu['fiyat'] as num).toDouble();
+        if (fiyat > butce) throw LigHatasi('Bütçen yetmiyor.');
+
+        final kadroOyuncusu = Map<String, dynamic>.from(oyuncu);
+        kadroOyuncusu['takimId'] = uid;
+
+        tx.update(oyuncuRef, {'takimId': uid});
+        tx.set(
+          userRef,
+          {'birlik': _yuvarla(butce - fiyat)},
+          SetOptions(merge: true),
+        );
+        tx.set(kadroRef.doc(oyuncuId), kadroOyuncusu);
+      });
+      return;
+    }
+
     final lig = _ligler.doc(ligId);
     final oyuncuRef = lig.collection('oyuncular').doc(oyuncuId);
     final takimRef = lig.collection('takimlar').doc(uid);
@@ -248,11 +612,47 @@ class LigServisi {
     required String oyuncuId,
   }) async {
     final uid = _uid;
+
+    // Ligsiz mod: kişisel kadrodan satış
+    if (ligId.trim().isEmpty) {
+      final userRef = _db.collection('users').doc(uid);
+      final kadroOyuncuRef =
+          userRef.collection('baslangicKadrosu').doc(oyuncuId);
+      final magazaOyuncuRef = userRef.collection('magazaHavuzu').doc(oyuncuId);
+
+      await _db.runTransaction((tx) async {
+        final userSnap = await tx.get(userRef);
+        final oyuncuSnap = await tx.get(kadroOyuncuRef);
+        final oyuncu = oyuncuSnap.data();
+        final userData = userSnap.data() ?? <String, dynamic>{};
+
+        if (oyuncu == null) {
+          throw LigHatasi('Oyuncu kadroda bulunamadı.');
+        }
+
+        final butce =
+            ((userData['birlik'] ?? userData['butce']) as num?)?.toDouble() ??
+                baslangicButcesi;
+        final fiyat = (oyuncu['fiyat'] as num).toDouble();
+
+        final serbestOyuncu = Map<String, dynamic>.from(oyuncu);
+        serbestOyuncu['takimId'] = null;
+
+        tx.delete(kadroOyuncuRef);
+        tx.set(magazaOyuncuRef, serbestOyuncu, SetOptions(merge: true));
+        tx.set(
+          userRef,
+          {'birlik': _yuvarla(butce + Ekonomi.satisDegeri(fiyat))},
+          SetOptions(merge: true),
+        );
+      });
+      return;
+    }
+
     final lig = _ligler.doc(ligId);
     final oyuncuRef = lig.collection('oyuncular').doc(oyuncuId);
     final takimRef = lig.collection('takimlar').doc(uid);
 
-    // Sezon sürerken kadro, maça çıkabilecek durumda kalmalı.
     final ligSnap = await lig.get();
     if (ligSnap.data()?['durum'] == 'devam_ediyor') {
       final kadroSnap = await lig
@@ -299,6 +699,9 @@ class LigServisi {
     required String ligId,
     required String oyuncuId,
   }) async {
+    if (ligId.trim().isEmpty) {
+      throw LigHatasi('Aktif bir lig bulunamadı.');
+    }
     final uid = _uid;
     final lig = _ligler.doc(ligId);
     final oyuncuRef = lig.collection('oyuncular').doc(oyuncuId);
@@ -350,6 +753,9 @@ class LigServisi {
     required String oyuncuId,
     required bool tedaviMi,
   }) async {
+    if (ligId.trim().isEmpty) {
+      throw LigHatasi('Aktif bir lig bulunamadı.');
+    }
     final uid = _uid;
     final lig = _ligler.doc(ligId);
     final oyuncuRef = lig.collection('oyuncular').doc(oyuncuId);
@@ -391,7 +797,6 @@ class LigServisi {
   static String _bugun() =>
       DateTime.now().toIso8601String().substring(0, 10);
 
-  /// Takım belgesine göre bugün kalan reklam hakkı.
   static int kalanReklamHakki(Map<String, dynamic>? takim) {
     if (takim == null) return 0;
     if (takim['reklamGunu'] != _bugun()) return Ekonomi.gunlukReklamSiniri;
@@ -399,8 +804,10 @@ class LigServisi {
     return max(0, Ekonomi.gunlukReklamSiniri - izlenen);
   }
 
-  /// Ödüllü reklam sonuna kadar izlendikten sonra çağrılır.
   static Future<void> reklamOdulu(String ligId) async {
+    if (ligId.trim().isEmpty) {
+      throw LigHatasi('Ödül için önce bir lige katılmalısın.');
+    }
     final takimRef = _ligler.doc(ligId).collection('takimlar').doc(_uid);
     await _db.runTransaction((tx) async {
       final takim = (await tx.get(takimRef)).data();
@@ -417,6 +824,7 @@ class LigServisi {
   }
 
   static Future<void> sezonuBaslat(String ligId) async {
+    if (ligId.trim().isEmpty) throw LigHatasi('Lig bulunamadı.');
     final ligDoc = await _ligler.doc(ligId).get();
     if (!ligDoc.exists) throw LigHatasi('Lig bulunamadı.');
     final ligData = ligDoc.data()!;
@@ -501,6 +909,7 @@ class LigServisi {
   }
 
   static Future<List<Mac>> haftayiOyna(String ligId) async {
+    if (ligId.trim().isEmpty) throw LigHatasi('Lig bulunamadı.');
     final ligDoc = await _ligler.doc(ligId).get();
     if (!ligDoc.exists) throw LigHatasi('Lig bulunamadı.');
     final ligData = ligDoc.data()!;
@@ -600,14 +1009,12 @@ class LigServisi {
       final evMaas = maasToplami(evTumKadro);
       final depMaas = maasToplami(depTumKadro);
 
-      // Ligden ayrılmış takımların belgesi olmadığı için atlanır.
       for (final (takimId, net) in [
         (evId, evGelir - evMaas),
         (depId, depGelir - depMaas),
       ]) {
         final butce = butceler[takimId];
         if (butce == null) continue;
-        // increment: aynı anda yapılan transferin üzerine yazmaz.
         batch.update(_ligler.doc(ligId).collection('takimlar').doc(takimId), {
           'butce': FieldValue.increment(_yuvarla(max(net, -butce))),
         });
@@ -657,7 +1064,6 @@ class LigServisi {
     }
 
     final oyuncularRef = _ligler.doc(ligId).collection('oyuncular');
-    // Kadrodaki herkesin kondisyonu güncellenir (bay geçen takım dinlenir).
     for (final o in takimKadrolari.values.expand((k) => k)) {
       final oynadi = oynayanlar.contains(o.id);
       final durum = macSonrasiDurum(
@@ -693,6 +1099,7 @@ class LigServisi {
   }
 
   static Future<void> ligiSil(String ligId) async {
+    if (ligId.trim().isEmpty) throw LigHatasi('Lig bulunamadı.');
     final ligRef = _ligler.doc(ligId);
     final ligDoc = await ligRef.get();
     if (!ligDoc.exists) throw LigHatasi('Lig bulunamadı.');
@@ -717,12 +1124,15 @@ class LigServisi {
     await batch.commit();
   }
 
-  static Stream<List<Mac>> maclar(String ligId) => _ligler
-      .doc(ligId)
-      .collection('maclar')
-      .orderBy('hafta')
-      .snapshots()
-      .map((s) => s.docs.map((d) => Mac.fromMap(d.id, d.data())).toList());
+  static Stream<List<Mac>> maclar(String ligId) {
+    if (ligId.trim().isEmpty) return Stream.value(const <Mac>[]);
+    return _ligler
+        .doc(ligId)
+        .collection('maclar')
+        .orderBy('hafta')
+        .snapshots()
+        .map((s) => s.docs.map((d) => Mac.fromMap(d.id, d.data())).toList());
+  }
 
   static Stream<LigSorgusu> benimLigler() =>
       _ligler.where('uyeIdleri', arrayContains: _uid).snapshots();
@@ -732,17 +1142,44 @@ class LigServisi {
       .where('durum', isEqualTo: 'kurulum')
       .snapshots();
 
-  static Stream<LigBelgesi> lig(String id) => _ligler.doc(id).snapshots();
+  static Stream<LigBelgesi> lig(String id) {
+    if (id.trim().isEmpty) return const Stream.empty();
+    return _ligler.doc(id).snapshots();
+  }
 
-  static Stream<LigSorgusu> oyuncular(String ligId) =>
-      _ligler.doc(ligId).collection('oyuncular').snapshots();
+  static Stream<LigSorgusu> oyuncular(String ligId) {
+    if (ligId.trim().isEmpty) {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return const Stream.empty();
+      kullaniciMagazaHavuzuHazirla(user.uid);
+      return _db
+          .collection('users')
+          .doc(user.uid)
+          .collection('magazaHavuzu')
+          .snapshots();
+    }
+    return _ligler.doc(ligId).collection('oyuncular').snapshots();
+  }
 
-  static Stream<LigBelgesi> benimTakim(String ligId) =>
-      _ligler.doc(ligId).collection('takimlar').doc(_uid).snapshots();
+  static Stream<LigBelgesi> benimTakim(String ligId) {
+    if (ligId.trim().isEmpty) return const Stream.empty();
+    return _ligler.doc(ligId).collection('takimlar').doc(_uid).snapshots();
+  }
 
-  static Stream<LigSorgusu> benimOyuncularim(String ligId) => _ligler
-      .doc(ligId)
-      .collection('oyuncular')
-      .where('takimId', isEqualTo: _uid)
-      .snapshots();
+  static Stream<LigSorgusu> benimOyuncularim(String ligId) {
+    if (ligId.trim().isEmpty) {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return const Stream.empty();
+      return _db
+          .collection('users')
+          .doc(user.uid)
+          .collection('baslangicKadrosu')
+          .snapshots();
+    }
+    return _ligler
+        .doc(ligId)
+        .collection('oyuncular')
+        .where('takimId', isEqualTo: _uid)
+        .snapshots();
+  }
 }

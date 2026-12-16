@@ -3,16 +3,56 @@ import '../oyuncu_uretici.dart';
 
 class SahaGorunumu extends StatelessWidget {
   final Map<String, Oyuncu?> kadro;
+  final String dizilis;
   final Function(String mevkiKodu)? onOyuncuSec;
 
   const SahaGorunumu({
     super.key,
     required this.kadro,
+    this.dizilis = '4-4-2',
     this.onOyuncuSec,
   });
 
+  List<(double ustKonum, List<String> mevkiler)> _hatlar(String formasyon) {
+    return switch (formasyon) {
+      '4-3-3' => const [
+          (0.12, ['LW', 'ST', 'RW']),
+          (0.38, ['LCM', 'CM', 'RCM']),
+          (0.65, ['LB', 'CB1', 'CB2', 'RB']),
+          (0.86, ['GK']),
+        ],
+      '4-2-3-1' => const [
+          (0.10, ['ST']),
+          (0.28, ['LAM', 'CAM', 'RAM']),
+          (0.48, ['LDM', 'RDM']),
+          (0.67, ['LB', 'CB1', 'CB2', 'RB']),
+          (0.86, ['GK']),
+        ],
+      '3-5-2' => const [
+          (0.12, ['ST1', 'ST2']),
+          (0.38, ['LM', 'LCM', 'CM', 'RCM', 'RM']),
+          (0.65, ['LCB', 'CB', 'RCB']),
+          (0.86, ['GK']),
+        ],
+      '5-3-2' => const [
+          (0.12, ['ST1', 'ST2']),
+          (0.38, ['LCM', 'CM', 'RCM']),
+          (0.65, ['LWB', 'LCB', 'CB', 'RCB', 'RWB']),
+          (0.86, ['GK']),
+        ],
+      _ => const [
+          (0.12, ['ST1', 'ST2']),
+          (0.38, ['LM', 'LCM', 'RCM', 'RM']),
+          (0.65, ['LB', 'CB1', 'CB2', 'RB']),
+          (0.86, ['GK']),
+        ],
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
+    final hatListesi = _hatlar(dizilis);
+
     return AspectRatio(
       aspectRatio: 0.72,
       child: Container(
@@ -32,14 +72,12 @@ class SahaGorunumu extends StatelessWidget {
         child: Stack(
           children: [
             _buildSahaCizgileri(),
-            // 2 FORVET (ST1, ST2)
-            _buildOyuncuHatti(ustKonum: 0.12, mevkiler: const ['ST1', 'ST2']),
-            // 4 ORTA SAHA (LM, LCM, RCM, RM)
-            _buildOyuncuHatti(ustKonum: 0.38, mevkiler: const ['LM', 'LCM', 'RCM', 'RM']),
-            // 4 DEFANS (LB, CB1, CB2, RB)
-            _buildOyuncuHatti(ustKonum: 0.65, mevkiler: const ['LB', 'CB1', 'CB2', 'RB']),
-            // 1 KALECİ (GK)
-            _buildOyuncuHatti(ustKonum: 0.86, mevkiler: const ['GK']),
+            ...hatListesi.map(
+              (hat) => _buildOyuncuHatti(
+                ustKonum: hat.$1,
+                mevkiler: hat.$2,
+              ),
+            ),
           ],
         ),
       ),
@@ -53,6 +91,9 @@ class SahaGorunumu extends StatelessWidget {
     return Positioned.fill(
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final slotGenislik = (constraints.maxWidth / mevkiler.length)
+              .clamp(54.0, 96.0);
+
           return Stack(
             children: [
               Positioned(
@@ -63,7 +104,10 @@ class SahaGorunumu extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: mevkiler.map((mevkiKodu) {
                     final oyuncu = kadro[mevkiKodu];
-                    return _buildOyuncuKarti(mevkiKodu, oyuncu);
+                    return SizedBox(
+                      width: slotGenislik,
+                      child: _buildOyuncuKarti(mevkiKodu, oyuncu),
+                    );
                   }).toList(),
                 ),
               ),
@@ -75,8 +119,10 @@ class SahaGorunumu extends StatelessWidget {
   }
 
   Widget _buildOyuncuKarti(String mevkiKodu, Oyuncu? oyuncu) {
-    final String fiyatMetni = oyuncu != null ? '${oyuncu.fiyat.toStringAsFixed(0)}M' : '';
-    final String isimMetni = oyuncu != null ? '${oyuncu.ad} ${oyuncu.soyad}' : mevkiKodu;
+    final String degerMetni =
+        oyuncu != null ? '${oyuncu.fiyat.toStringAsFixed(0)}B' : '';
+    final String isimMetni =
+        oyuncu != null ? '${oyuncu.ad} ${oyuncu.soyad}'.trim() : mevkiKodu;
 
     return GestureDetector(
       onTap: () => onOyuncuSec?.call(mevkiKodu),
@@ -84,8 +130,8 @@ class SahaGorunumu extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 48,
-            height: 48,
+            width: 46,
+            height: 46,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: oyuncu != null ? Colors.amber[700] : Colors.black45,
@@ -94,11 +140,11 @@ class SahaGorunumu extends StatelessWidget {
             child: Center(
               child: oyuncu != null
                   ? Text(
-                      fiyatMetni,
+                      degerMetni,
                       style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
-                        fontSize: 13,
+                        fontSize: 12,
                       ),
                     )
                   : const Icon(Icons.add, color: Colors.white70, size: 22),
@@ -106,18 +152,19 @@ class SahaGorunumu extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.6),
+              color: Colors.black.withValues(alpha: 0.65),
               borderRadius: BorderRadius.circular(4),
             ),
             child: Text(
-              isimMetni,
+              isimMetni.isEmpty ? mevkiKodu : isimMetni,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 11,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -139,7 +186,10 @@ class SahaGorunumu extends StatelessWidget {
               top: h / 2 - 1,
               left: 0,
               right: 0,
-              child: Container(height: 2, color: Colors.white.withValues(alpha: 0.6)),
+              child: Container(
+                height: 2,
+                color: Colors.white.withValues(alpha: 0.6),
+              ),
             ),
             Center(
               child: Container(
@@ -147,7 +197,10 @@ class SahaGorunumu extends StatelessWidget {
                 height: w * 0.32,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.6), width: 2),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.6),
+                    width: 2,
+                  ),
                 ),
               ),
             ),
@@ -159,9 +212,18 @@ class SahaGorunumu extends StatelessWidget {
                 height: h * 0.16,
                 decoration: BoxDecoration(
                   border: Border(
-                    top: BorderSide(color: Colors.white.withValues(alpha: 0.6), width: 2),
-                    left: BorderSide(color: Colors.white.withValues(alpha: 0.6), width: 2),
-                    right: BorderSide(color: Colors.white.withValues(alpha: 0.6), width: 2),
+                    top: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.6),
+                      width: 2,
+                    ),
+                    left: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.6),
+                      width: 2,
+                    ),
+                    right: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.6),
+                      width: 2,
+                    ),
                   ),
                 ),
               ),
@@ -174,9 +236,18 @@ class SahaGorunumu extends StatelessWidget {
                 height: h * 0.16,
                 decoration: BoxDecoration(
                   border: Border(
-                    bottom: BorderSide(color: Colors.white.withValues(alpha: 0.6), width: 2),
-                    left: BorderSide(color: Colors.white.withValues(alpha: 0.6), width: 2),
-                    right: BorderSide(color: Colors.white.withValues(alpha: 0.6), width: 2),
+                    bottom: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.6),
+                      width: 2,
+                    ),
+                    left: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.6),
+                      width: 2,
+                    ),
+                    right: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.6),
+                      width: 2,
+                    ),
                   ),
                 ),
               ),

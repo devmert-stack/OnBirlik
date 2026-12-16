@@ -35,6 +35,8 @@ class _CanliMacEkraniState extends State<CanliMacEkrani> {
   @override
   void initState() {
     super.initState();
+    if (widget.tumOlaylar.isEmpty) return;
+
     if (widget.anindaGoster) {
       _macSonunaAtla();
     } else {
@@ -44,6 +46,8 @@ class _CanliMacEkraniState extends State<CanliMacEkrani> {
 
   void _akisiBaslat() {
     _timer?.cancel();
+    if (widget.tumOlaylar.isEmpty) return;
+
     _timer = Timer.periodic(Duration(milliseconds: _hizMs), (timer) {
       if (_suAnkiDakika >= 90) {
         timer.cancel();
@@ -114,6 +118,33 @@ class _CanliMacEkraniState extends State<CanliMacEkrani> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.tumOlaylar.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Canlı Maç Merkezi'),
+          backgroundColor: const Color(0xFF2E6930),
+          foregroundColor: Colors.white,
+        ),
+        body: const Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.sports_soccer_outlined, size: 48, color: Colors.grey),
+              SizedBox(height: 12),
+              Text(
+                'Şu an canlı maç yok',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.anindaGoster ? 'Maç Özeti & Spiker' : 'Canlı Maç Merkezi'),

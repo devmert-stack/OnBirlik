@@ -1,14 +1,17 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
-import 'package:firebase_core/firebase_core.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import 'firebase_options.dart';
+import 'lig_sayfalari.dart';
+import 'lig_servisi.dart';
+import 'reklam_servisi.dart';
 import 'screens/auth_screens.dart';
 import 'theme/onbirlik_theme.dart';
-import 'lig_sayfalari.dart';
-import 'reklam_servisi.dart';
 import 'tutorial_ekrani.dart';
 
 Future<void> main() async {
@@ -43,6 +46,7 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   String? _pendingEmail;
+  String? _hazirlananUid;
   bool _showRegister = false;
   bool _forceVerification = false;
 
@@ -66,10 +70,43 @@ class _AuthGateState extends State<AuthGate> {
     if (mounted) setState(() => _tutorialGoruldu = goruldu);
   }
 
+  Future<void> _profilSenkronizeEt(User user) async {
+    if (_hazirlananUid == user.uid) return;
+    _hazirlananUid = user.uid;
+    try {
+      final userDoc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .get();
+      final kayitliDizilis =
+          (userDoc.data()?['seciliDizilis'] ?? '4-4-2').toString();
+
+      await LigServisi.kullaniciProfiliHazirla(
+        uid: user.uid,
+        kullaniciAdi: user.displayName,
+        email: user.email,
+        seciliDizilis: kayitliDizilis,
+      );
+    } catch (e) {
+      debugPrint('Kullanıcı profili senkronize edilemedi: $e');
+    }
+  }
+
   Future<void> _tutorialBitti() async {
     setState(() => _tutorialGoruldu = true);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('tutorial_goruldu', true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('tutorial_goruldu', true);
+      final user = FirebaseAuth.instance.currentUser;
+      if (user != null) {
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(user.uid)
+            .set({'tutorialGoruldu': true}, SetOptions(merge: true));
+      }
+    } catch (e) {
+      debugPrint('Tanıtım durumu kaydedilemedi: $e');
+    }
   }
 
   @override
@@ -89,6 +126,7 @@ class _AuthGateState extends State<AuthGate> {
         if (user != null) {
           _showRegister = false;
           if (user.emailVerified && !_forceVerification) {
+            unawaited(_profilSenkronizeEt(user));
             return switch (_tutorialGoruldu) {
               null => const Scaffold(
                   body: Center(child: CircularProgressIndicator()),
@@ -105,6 +143,7 @@ class _AuthGateState extends State<AuthGate> {
               setState(() {
                 _forceVerification = false;
                 _pendingEmail = null;
+                _hazirlananUid = null;
               });
             },
             onSignOutToLogin: () async {
@@ -114,10 +153,13 @@ class _AuthGateState extends State<AuthGate> {
                 _forceVerification = false;
                 _showRegister = false;
                 _pendingEmail = null;
+                _hazirlananUid = null;
               });
             },
           );
         }
+
+        _hazirlananUid = null;
 
         if (_showRegister) {
           return RegisterScreen(
@@ -137,6 +179,7 @@ class _AuthGateState extends State<AuthGate> {
           onAuthenticated: () {
             setState(() {
               _forceVerification = false;
+              _hazirlananUid = null;
             });
           },
         );

@@ -38,7 +38,7 @@ class Oyuncu {
   final int savunma;
   final int kaleci;
 
-  /// Milyon cinsinden fiyat.
+  /// Birlik cinsinden fiyat.
   final double fiyat;
 
   /// Oyuncuyu satın alan takımın id'si. Boşta ise null.
@@ -133,15 +133,11 @@ class Oyuncu {
 }
 
 /// Rastgele ama gerçekçi görünen futbolcu havuzu üretir.
-///
-/// Aynı [seed] her zaman aynı havuzu verir. Çok oyunculu ligde havuzu
-/// yalnızca lig kurucusu üretip Firestore'a yazmalı, diğerleri okumalıdır.
 class OyuncuUretici {
   OyuncuUretici({int? seed}) : _rnd = Random(seed);
 
   final Random _rnd;
 
-  // İlk sürüm için küçük havuz. Sonra 300+ isme çıkar.
   static const _adlar = [
     'Mehmet', 'Ahmet', 'Emre', 'Burak', 'Can', 'Kerem', 'Arda', 'Baran',
     'Efe', 'Mert', 'Onur', 'Yusuf', 'Selim', 'Tolga', 'Umut', 'Berk',
@@ -159,15 +155,101 @@ class OyuncuUretici {
     'Fontaine', 'Brandt', 'Bellini',
   ];
 
-  /// Varsayılan dağılım: toplam 120 oyuncu.
-  /// 5 takım x 15 kişilik kadro (2 KL, 5 DF, 5 OS, 3 FV) = 75 oyuncu gerekir;
-  /// geri kalan ~45 oyuncu seçim payı ve geç gelen transferler içindir.
   static const varsayilanDagilim = {
     Mevki.kaleci: 16,
     Mevki.defans: 40,
     Mevki.ortaSaha: 40,
     Mevki.forvet: 24,
   };
+
+  /// Dizilişe göre 11 kişilik mevki dağılımını döndürür.
+  static Map<Mevki, int> dizilisDagilimi(String dizilis) {
+    return switch (dizilis.trim()) {
+      '4-3-3' => const {
+          Mevki.kaleci: 1,
+          Mevki.defans: 4,
+          Mevki.ortaSaha: 3,
+          Mevki.forvet: 3,
+        },
+      '4-2-3-1' => const {
+          Mevki.kaleci: 1,
+          Mevki.defans: 4,
+          Mevki.ortaSaha: 5,
+          Mevki.forvet: 1,
+        },
+      '3-5-2' => const {
+          Mevki.kaleci: 1,
+          Mevki.defans: 3,
+          Mevki.ortaSaha: 5,
+          Mevki.forvet: 2,
+        },
+      '5-3-2' => const {
+          Mevki.kaleci: 1,
+          Mevki.defans: 5,
+          Mevki.ortaSaha: 3,
+          Mevki.forvet: 2,
+        },
+      _ => const {
+          Mevki.kaleci: 1,
+          Mevki.defans: 4,
+          Mevki.ortaSaha: 4,
+          Mevki.forvet: 2,
+        },
+    };
+  }
+
+  /// Seçilen dizilişe uygun 11 oyuncu üretir.
+  List<Oyuncu> dizilisKadrosuUret(String dizilis, {String? takimId}) {
+    final dagilim = dizilisDagilimi(dizilis);
+    final oyuncular = havuzUret(dagilim: dagilim);
+    return oyuncular
+        .map((o) => o.copyWith(takimId: takimId))
+        .toList(growable: false);
+  }
+
+  /// Mağaza için 50-60 güç aralığında (varsayılan 50 oyuncu) havuz üretir.
+  List<Oyuncu> magazaHavuzuUret({
+    int adet = 50,
+    int minGuc = 50,
+    int maxGuc = 60,
+  }) {
+    final alt = minGuc.clamp(40, 95);
+    final ust = maxGuc.clamp(alt, 99);
+
+    final kl = (adet * 0.14).round().clamp(1, adet);
+    final df = (adet * 0.30).round().clamp(1, adet);
+    final os = (adet * 0.34).round().clamp(1, adet);
+    final fv = (adet - kl - df - os).clamp(1, adet);
+
+    final dagilim = {
+      Mevki.kaleci: kl,
+      Mevki.defans: df,
+      Mevki.ortaSaha: os,
+      Mevki.forvet: fv,
+    };
+
+    final kullanilanIsimler = <String>{};
+    final havuz = <Oyuncu>[];
+    var sayac = 0;
+
+    dagilim.forEach((mevki, sayi) {
+      for (var i = 0; i < sayi; i++) {
+        if (havuz.length >= adet) return;
+        sayac++;
+        final ana = alt + _rnd.nextInt(ust - alt + 1);
+        havuz.add(
+          _tekOyuncu(
+            'm_$sayac',
+            mevki,
+            kullanilanIsimler,
+            sabitAnaGuc: ana,
+          ),
+        );
+      }
+    });
+
+    return havuz;
+  }
 
   List<Oyuncu> havuzUret({Map<Mevki, int> dagilim = varsayilanDagilim}) {
     final kullanilanIsimler = <String>{};
@@ -183,8 +265,12 @@ class OyuncuUretici {
     return havuz;
   }
 
-  Oyuncu _tekOyuncu(String id, Mevki mevki, Set<String> kullanilan) {
-    // Benzersiz isim
+  Oyuncu _tekOyuncu(
+    String id,
+    Mevki mevki,
+    Set<String> kullanilan, {
+    int? sabitAnaGuc,
+  }) {
     late String ad, soyad;
     do {
       ad = _adlar[_rnd.nextInt(_adlar.length)];
@@ -193,12 +279,15 @@ class OyuncuUretici {
 
     final yas = 18 + _rnd.nextInt(19); // 18-36
 
-    // Kalite: üç rastgele sayının ortalaması, yani çan eğrisi.
-    // Çok güçlü oyuncu azdır, çoğu ortada toplanır.
-    final q = (_rnd.nextDouble() + _rnd.nextDouble() + _rnd.nextDouble()) / 3;
-    var ana = 45 + (q * 47).round();
-    if (yas <= 20) ana -= 4; // çok genç oyuncular biraz daha zayıf
-    ana = ana.clamp(40, 95);
+    int ana;
+    if (sabitAnaGuc != null) {
+      ana = sabitAnaGuc.clamp(40, 95);
+    } else {
+      final q = (_rnd.nextDouble() + _rnd.nextDouble() + _rnd.nextDouble()) / 3;
+      ana = 45 + (q * 47).round();
+      if (yas <= 20) ana -= 4;
+      ana = ana.clamp(40, 95);
+    }
 
     int dusuk(int min, int max) =>
         (ana - (min + _rnd.nextInt(max - min + 1))).clamp(1, 99);
@@ -242,14 +331,10 @@ class OyuncuUretici {
     );
   }
 
-  /// Fiyat, ana değerle üstel olarak artar: 60 civarı ~2.6 milyon,
-  /// ortalama oyuncu (~68) ~4.5 milyon, 90 civarı ~22 milyon.
-  /// 100 milyonluk bütçeyle ortalama bir 15 kişilik kadro ~70-75 milyona gelir.
-  /// Genç oyuncu %20 pahalı, 32 yaş ve üstü %30 ucuz.
   static double fiyatHesapla(int ana, int yas) {
     var fiyat = 0.6 * pow(1.075, ana - 40).toDouble();
     if (yas <= 21) fiyat *= 1.2;
     if (yas >= 32) fiyat *= 0.7;
-    return (fiyat * 10).round() / 10; // 1 ondalık
+    return (fiyat * 10).round() / 10;
   }
 }

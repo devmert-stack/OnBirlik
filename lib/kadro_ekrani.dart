@@ -1,6 +1,3 @@
-import 'dart:math';
-
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import 'ekonomi.dart';
@@ -10,328 +7,516 @@ import 'oyuncu_uretici.dart';
 import 'theme/onbirlik_theme.dart';
 import 'widgets/saha_gorunumu.dart';
 
-class KadroEkrani extends StatelessWidget {
+enum _Dizilis {
+  dortDortIki(
+    '4-4-2',
+    ['ST1', 'ST2', 'LM', 'LCM', 'RCM', 'RM', 'LB', 'CB1', 'CB2', 'RB', 'GK'],
+  ),
+  dortUcUc(
+    '4-3-3',
+    ['LW', 'ST', 'RW', 'LCM', 'CM', 'RCM', 'LB', 'CB1', 'CB2', 'RB', 'GK'],
+  ),
+  dortIkiUcBir(
+    '4-2-3-1',
+    ['ST', 'LAM', 'CAM', 'RAM', 'LDM', 'RDM', 'LB', 'CB1', 'CB2', 'RB', 'GK'],
+  ),
+  ucBesIki(
+    '3-5-2',
+    ['ST1', 'ST2', 'LM', 'LCM', 'CM', 'RCM', 'RM', 'LCB', 'CB', 'RCB', 'GK'],
+  ),
+  besUcIki(
+    '5-3-2',
+    ['ST1', 'ST2', 'LCM', 'CM', 'RCM', 'LWB', 'LCB', 'CB', 'RCB', 'RWB', 'GK'],
+  );
+
+  const _Dizilis(this.etiket, this.slotlar);
+  final String etiket;
+  final List<String> slotlar;
+
+  static _Dizilis? etiketIleBul(String? deger) {
+    if (deger == null || deger.trim().isEmpty) return null;
+    for (final d in _Dizilis.values) {
+      if (d.etiket == deger.trim()) return d;
+    }
+    return null;
+  }
+}
+
+class KadroEkrani extends StatefulWidget {
   final String ligId;
 
   const KadroEkrani({super.key, required this.ligId});
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: OnBirlikColors.bgDark,
-      appBar: AppBar(
-        backgroundColor: OnBirlikColors.bgDark,
-        foregroundColor: OnBirlikColors.textPrimary,
-        elevation: 0,
-        title: const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'KALICI KADRO & SAĞLIK',
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                color: OnBirlikColors.emeraldPrimary,
-                letterSpacing: 1.2,
-              ),
-            ),
-            Text(
-              'Kadro & Taktik (4-4-2)',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: OnBirlikColors.textPrimary,
-              ),
-            ),
-          ],
-        ),
-      ),
-      body: StreamBuilder<LigSorgusu>(
-        stream: LigServisi.benimOyuncularim(ligId),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-              child: CircularProgressIndicator(
-                color: OnBirlikColors.emeraldPrimary,
-              ),
-            );
-          }
+  State<KadroEkrani> createState() => _KadroEkraniState();
+}
 
-          if (snapshot.hasError) {
-            return Center(
-              child: Text(
-                'Hata: ${snapshot.error}',
-                style: const TextStyle(color: OnBirlikColors.textSecondary),
-              ),
-            );
-          }
+class _KadroEkraniState extends State<KadroEkrani> {
+  _Dizilis? _yerelSecim;
+  bool _baslangicKadroKontrolEdildi = false;
 
-          final docs = snapshot.data?.docs ?? [];
-          final List<_KadroOyuncuItem> tumKartlar = docs.map((doc) {
-            final data = doc.data();
+  Map<String, Oyuncu?> _bosKadroOlustur(_Dizilis dizilis) => {
+        for (final slot in dizilis.slotlar) slot: null,
+      };
 
-            Mevki mevkiEnum = Mevki.ortaSaha;
-            final dynamic rawMevki = data['mevki'];
-            if (rawMevki != null) {
-              final str = rawMevki.toString().toLowerCase();
-              if (str.contains('kale') || str == 'kl') {
-                mevkiEnum = Mevki.kaleci;
-              } else if (str.contains('defan') ||
-                  str == 'def' ||
-                  str.contains('stoper')) {
-                mevkiEnum = Mevki.defans;
-              } else if (str.contains('forvet') ||
-                  str == 'for' ||
-                  str == 'fwt' ||
-                  str.contains('snt')) {
-                mevkiEnum = Mevki.forvet;
-              }
-            }
+  Mevki _slotMevkisi(String slot) {
+    final s = slot.toUpperCase();
+    if (s.startsWith('GK')) return Mevki.kaleci;
+    if (s.startsWith('ST') || s.endsWith('W') || s.endsWith('F')) {
+      return Mevki.forvet;
+    }
+    if (s.endsWith('B') && !s.endsWith('WB')) return Mevki.defans;
+    return Mevki.ortaSaha;
+  }
 
-            double fiyatVal = 0.0;
-            if (data['fiyat'] is num) {
-              fiyatVal = (data['fiyat'] as num).toDouble();
-            } else if (data['fiyat'] != null) {
-              fiyatVal = double.tryParse(data['fiyat'].toString()) ?? 0.0;
-            }
+  void _mevkiyeYerlestir(
+    Map<String, Oyuncu?> kadro,
+    Oyuncu oyuncu,
+    List<String> slotSirasi,
+  ) {
+    // 1. Önce oyuncunun kendi mevkisine uygun boş slota yerleştir
+    for (final slot in slotSirasi) {
+      if (kadro[slot] == null && _slotMevkisi(slot) == oyuncu.mevki) {
+        kadro[slot] = oyuncu;
+        return;
+      }
+    }
+    // 2. Uygun mevki slotu doluysa kalan ilk boş slota yerleştir
+    for (final slot in slotSirasi) {
+      if (kadro[slot] == null) {
+        kadro[slot] = oyuncu;
+        return;
+      }
+    }
+  }
 
-            final int gucVal = oyuncuGucu(data).clamp(1, 100);
+  Future<void> _dizilisDegistir(_Dizilis yeniDizilis) async {
+    setState(() => _yerelSecim = yeniDizilis);
+    try {
+      await LigServisi.dizilisKaydetVeKadroHazirla(
+        ligId: widget.ligId,
+        dizilis: yeniDizilis.etiket,
+        kadroBosIseOnBirVer: true,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Diziliş güncellenemedi: $e'),
+            backgroundColor: Colors.red[700],
+          ),
+        );
+      }
+    }
+  }
 
-            final int kondisyonVal = (data['kondisyon'] is num)
-                ? (data['kondisyon'] as num).toInt().clamp(0, 100)
-                : 100;
-
-            final int sakatMacVal = (data['sakatMacSayisi'] is num)
-                ? (data['sakatMacSayisi'] as num).toInt().clamp(0, 30)
-                : 0;
-
-            final oyuncu = Oyuncu(
-              id: doc.id,
-              ad: (data['ad'] ?? '').toString(),
-              soyad: (data['soyad'] ?? '').toString(),
-              mevki: mevkiEnum,
-              yas: (data['yas'] is num) ? (data['yas'] as num).toInt() : 20,
-              hucum: (data['hucum'] is num)
-                  ? (data['hucum'] as num).toInt()
-                  : gucVal,
-              ortaSaha: (data['ortaSaha'] is num)
-                  ? (data['ortaSaha'] as num).toInt()
-                  : gucVal,
-              savunma: (data['savunma'] is num)
-                  ? (data['savunma'] as num).toInt()
-                  : gucVal,
-              kaleci: (data['kaleci'] is num)
-                  ? (data['kaleci'] as num).toInt()
-                  : gucVal,
-              fiyat: fiyatVal,
-              kondisyon: kondisyonVal,
-              sakatMacSayisi: sakatMacVal,
-            );
-
-            return _KadroOyuncuItem(
-              docId: doc.id,
-              oyuncu: oyuncu,
-              guc: gucVal,
-              kondisyon: kondisyonVal,
-              sakatMacSayisi: sakatMacVal,
-            );
-          }).toList();
-
-          tumKartlar.sort((a, b) => b.guc.compareTo(a.guc));
-
-          // 4-4-2 Şablonu (1 GK, 4 DEF, 4 MID, 2 FWD)
-          final Map<String, Oyuncu?> kadro = {
-            'ST1': null,
-            'ST2': null,
-            'LM': null,
-            'LCM': null,
-            'RCM': null,
-            'RM': null,
-            'LB': null,
-            'CB1': null,
-            'CB2': null,
-            'RB': null,
-            'GK': null,
-          };
-
-          final tumOyuncular = tumKartlar.map((k) => k.oyuncu).toList();
-          for (final oyuncu in ilkOnbir(tumOyuncular)) {
-            _mevkiyeYerlestir(kadro, oyuncu);
-          }
-
-          final sahadaOlanlar = kadro.values.whereType<Oyuncu>().toList();
-          final double toplamDeger = tumKartlar.fold<double>(
-            0.0,
-            (toplam, item) => toplam + item.oyuncu.fiyat,
-          );
-          final double toplamMaas = tumKartlar.fold<double>(
-            0.0,
-            (toplam, item) => toplam + Ekonomi.maas(item.guc),
-          );
-
-          return SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: 28),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // 1. ÜST KADRO & MAAŞ ÖZETİ
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        vertical: 12, horizontal: 14),
-                    decoration: BoxDecoration(
-                      color: OnBirlikColors.inputFill,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: OnBirlikColors.borderSubtle),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        _ozetSutun(
-                          baslik: 'KADRO LİMİTİ',
-                          deger: '${tumKartlar.length}/${LigServisi.kadroSiniri}',
-                          renk: OnBirlikColors.goldAccent,
-                        ),
-                        _ozetSutun(
-                          baslik: 'KADRO DEĞERİ',
-                          deger: '${toplamDeger.toStringAsFixed(1)} Birlik',
-                          renk: OnBirlikColors.emeraldPrimary,
-                        ),
-                        _ozetSutun(
-                          baslik: 'MAAŞ / MAÇ',
-                          deger: '-${toplamMaas.toStringAsFixed(1)}',
-                          renk: OnBirlikColors.textPrimary,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                // 2. SAHA DİZİLİŞİ (4-4-2)
-                SahaGorunumu(kadro: kadro),
-
-                // 3. HIZLI MAÇ SİMÜLASYONU BUTONU
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: OnBirlikColors.emeraldPrimary,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      icon: const Icon(Icons.sports_soccer_rounded),
-                      label: Text(
-                        'Simülasyon Maçı Yap (${sahadaOlanlar.length}/11 Sahada)',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14.5,
-                        ),
-                      ),
-                      onPressed: () => _maciBaslat(context, sahadaOlanlar),
-                    ),
-                  ),
-                ),
-
-                // 4. OYUNCU KARTLARI LİSTESİ (SAĞLIK, GELİŞTİR, SAT)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+  Widget _dizilisSeciciButon(_Dizilis aktifDizilis) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 12),
+      child: Center(
+        child: PopupMenuButton<_Dizilis>(
+          initialValue: aktifDizilis,
+          onSelected: _dizilisDegistir,
+          color: OnBirlikColors.inputFill,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: OnBirlikColors.borderSubtle),
+          ),
+          itemBuilder: (context) => _Dizilis.values
+              .map(
+                (d) => PopupMenuItem<_Dizilis>(
+                  value: d,
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'OYUNCU KARTLARI',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: OnBirlikColors.emeraldPrimary,
-                              letterSpacing: 1.2,
-                            ),
-                          ),
-                          SizedBox(height: 2),
-                          Text(
-                            'Kondisyon, sakatlık ve geliştirme',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800,
-                              color: OnBirlikColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
                       Text(
-                        'Max 100 Güç',
-                        style: TextStyle(
-                          fontSize: 12,
+                        d.etiket,
+                        style: const TextStyle(
+                          color: OnBirlikColors.textPrimary,
                           fontWeight: FontWeight.w700,
-                          color: OnBirlikColors.goldAccent,
                         ),
                       ),
+                      if (d == aktifDizilis)
+                        const Icon(
+                          Icons.check,
+                          size: 16,
+                          color: OnBirlikColors.emeraldPrimary,
+                        ),
                     ],
                   ),
                 ),
-
-                const SizedBox(height: 12),
-
-                if (tumKartlar.isEmpty)
-                  Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 16),
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      color: OnBirlikColors.inputFill,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: OnBirlikColors.borderSubtle),
-                    ),
-                    child: const Text(
-                      'Kadronuzda henüz oyuncu bulunmuyor. Mağaza sekmesinden transfer yapabilirsin.',
-                      style: TextStyle(color: OnBirlikColors.textSecondary),
-                    ),
-                  )
-                else
-                  ...tumKartlar.map(
-                    (item) => _OyuncuKartiWidget(
-                      item: item,
-                      onSat: () => _islemYap(
-                        context,
-                        () => LigServisi.oyuncuSat(
-                          ligId: ligId,
-                          oyuncuId: item.docId,
-                        ),
-                        '${item.oyuncu.tamAd} satıldı.',
-                      ),
-                      onGelistir: () => _islemYap(
-                        context,
-                        () => LigServisi.oyuncuGelistir(
-                          ligId: ligId,
-                          oyuncuId: item.docId,
-                        ),
-                        '${item.oyuncu.tamAd} +1 güç kazandı.',
-                      ),
-                      onSaglik: () => _islemYap(
-                        context,
-                        () => LigServisi.oyuncuSaglikYenile(
-                          ligId: ligId,
-                          oyuncuId: item.docId,
-                          tedaviMi: item.sakatMacSayisi > 0,
-                        ),
-                        '${item.oyuncu.tamAd} tam forma döndü.',
-                      ),
-                    ),
+              )
+              .toList(),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: OnBirlikColors.inputFill,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: OnBirlikColors.borderSubtle),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.grid_view_rounded,
+                  size: 16,
+                  color: OnBirlikColors.emeraldPrimary,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  aktifDizilis.etiket,
+                  style: const TextStyle(
+                    color: OnBirlikColors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12.5,
                   ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: OnBirlikColors.textSecondary,
+                ),
               ],
             ),
-          );
-        },
+          ),
+        ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<LigBelgesi>(
+      stream: LigServisi.benimTakim(widget.ligId),
+      builder: (context, takimSnap) {
+        final takimDizilis = takimSnap.data?.data()?['dizilis']?.toString();
+
+        return StreamBuilder<LigBelgesi>(
+          stream: LigServisi.kullaniciProfiliStream(),
+          builder: (context, profilSnap) {
+            final profilDizilis =
+                profilSnap.data?.data()?['seciliDizilis']?.toString();
+
+            final _Dizilis seciliDizilis = _yerelSecim ??
+                _Dizilis.etiketIleBul(takimDizilis) ??
+                _Dizilis.etiketIleBul(profilDizilis) ??
+                _Dizilis.dortDortIki;
+
+            return Scaffold(
+              backgroundColor: OnBirlikColors.bgDark,
+              appBar: AppBar(
+                backgroundColor: OnBirlikColors.bgDark,
+                foregroundColor: OnBirlikColors.textPrimary,
+                elevation: 0,
+                title: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'KALICI KADRO & SAĞLIK',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: OnBirlikColors.emeraldPrimary,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                    Text(
+                      'Kadro & Taktik (${seciliDizilis.etiket})',
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        color: OnBirlikColors.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [_dizilisSeciciButon(seciliDizilis)],
+              ),
+              body: StreamBuilder<LigSorgusu>(
+                stream: LigServisi.benimOyuncularim(widget.ligId),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting &&
+                      widget.ligId.trim().isNotEmpty) {
+                    return const Center(
+                      child: CircularProgressIndicator(
+                        color: OnBirlikColors.emeraldPrimary,
+                      ),
+                    );
+                  }
+
+                  if (snapshot.hasError) {
+                    return Center(
+                      child: Text(
+                        'Hata: ${snapshot.error}',
+                        style: const TextStyle(
+                          color: OnBirlikColors.textSecondary,
+                        ),
+                      ),
+                    );
+                  }
+
+                  final docs = snapshot.data?.docs ?? [];
+
+                  if (!_baslangicKadroKontrolEdildi &&
+                      snapshot.connectionState == ConnectionState.active &&
+                      docs.isEmpty) {
+                    _baslangicKadroKontrolEdildi = true;
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) {
+                        LigServisi.dizilisKaydetVeKadroHazirla(
+                          ligId: widget.ligId,
+                          dizilis: seciliDizilis.etiket,
+                          kadroBosIseOnBirVer: true,
+                        );
+                      }
+                    });
+                  }
+
+                  final List<_KadroOyuncuItem> tumKartlar = docs.map((doc) {
+                    final data = doc.data();
+
+                    Mevki mevkiEnum = Mevki.ortaSaha;
+                    final dynamic rawMevki = data['mevki'];
+                    if (rawMevki != null) {
+                      final str = rawMevki.toString().toLowerCase();
+                      if (str.contains('kale') || str == 'kl') {
+                        mevkiEnum = Mevki.kaleci;
+                      } else if (str.contains('defan') ||
+                          str == 'def' ||
+                          str.contains('stoper')) {
+                        mevkiEnum = Mevki.defans;
+                      } else if (str.contains('forvet') ||
+                          str == 'for' ||
+                          str == 'fwt' ||
+                          str.contains('snt')) {
+                        mevkiEnum = Mevki.forvet;
+                      }
+                    }
+
+                    double fiyatVal = 0.0;
+                    if (data['fiyat'] is num) {
+                      fiyatVal = (data['fiyat'] as num).toDouble();
+                    } else if (data['fiyat'] != null) {
+                      fiyatVal =
+                          double.tryParse(data['fiyat'].toString()) ?? 0.0;
+                    }
+
+                    final int gucVal = oyuncuGucu(data).clamp(1, 100);
+
+                    final int kondisyonVal = (data['kondisyon'] is num)
+                        ? (data['kondisyon'] as num).toInt().clamp(0, 100)
+                        : 100;
+
+                    final int sakatMacVal = (data['sakatMacSayisi'] is num)
+                        ? (data['sakatMacSayisi'] as num).toInt().clamp(0, 30)
+                        : 0;
+
+                    final oyuncu = Oyuncu(
+                      id: doc.id,
+                      ad: (data['ad'] ?? '').toString(),
+                      soyad: (data['soyad'] ?? '').toString(),
+                      mevki: mevkiEnum,
+                      yas: (data['yas'] is num)
+                          ? (data['yas'] as num).toInt()
+                          : 20,
+                      hucum: (data['hucum'] is num)
+                          ? (data['hucum'] as num).toInt()
+                          : gucVal,
+                      ortaSaha: (data['ortaSaha'] is num)
+                          ? (data['ortaSaha'] as num).toInt()
+                          : gucVal,
+                      savunma: (data['savunma'] is num)
+                          ? (data['savunma'] as num).toInt()
+                          : gucVal,
+                      kaleci: (data['kaleci'] is num)
+                          ? (data['kaleci'] as num).toInt()
+                          : gucVal,
+                      fiyat: fiyatVal,
+                      kondisyon: kondisyonVal,
+                      sakatMacSayisi: sakatMacVal,
+                    );
+
+                    return _KadroOyuncuItem(
+                      docId: doc.id,
+                      oyuncu: oyuncu,
+                      guc: gucVal,
+                      kondisyon: kondisyonVal,
+                      sakatMacSayisi: sakatMacVal,
+                    );
+                  }).toList();
+
+                  tumKartlar.sort((a, b) => b.guc.compareTo(a.guc));
+
+                  final Map<String, Oyuncu?> kadro =
+                      _bosKadroOlustur(seciliDizilis);
+                  final tumOyuncular = tumKartlar.map((k) => k.oyuncu).toList();
+                  for (final oyuncu in ilkOnbir(tumOyuncular)) {
+                    _mevkiyeYerlestir(kadro, oyuncu, seciliDizilis.slotlar);
+                  }
+
+                  final double toplamDeger = tumKartlar.fold<double>(
+                    0.0,
+                    (toplam, item) => toplam + item.oyuncu.fiyat,
+                  );
+                  final double toplamMaas = tumKartlar.fold<double>(
+                    0.0,
+                    (toplam, item) => toplam + Ekonomi.maas(item.guc),
+                  );
+
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.only(bottom: 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // 1. ÜST KADRO & MAAŞ ÖZETİ
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 12,
+                              horizontal: 14,
+                            ),
+                            decoration: BoxDecoration(
+                              color: OnBirlikColors.inputFill,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: OnBirlikColors.borderSubtle,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                _ozetSutun(
+                                  baslik: 'KADRO LİMİTİ',
+                                  deger:
+                                      '${tumKartlar.length}/${LigServisi.kadroSiniri}',
+                                  renk: OnBirlikColors.goldAccent,
+                                ),
+                                _ozetSutun(
+                                  baslik: 'KADRO DEĞERİ',
+                                  deger:
+                                      '${toplamDeger.toStringAsFixed(1)} Birlik',
+                                  renk: OnBirlikColors.emeraldPrimary,
+                                ),
+                                _ozetSutun(
+                                  baslik: 'MAAŞ / MAÇ',
+                                  deger: '-${toplamMaas.toStringAsFixed(1)}',
+                                  renk: OnBirlikColors.textPrimary,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
+                        // 2. SAHA DİZİLİŞİ
+                        SahaGorunumu(
+                          key: ValueKey(seciliDizilis.etiket),
+                          dizilis: seciliDizilis.etiket,
+                          kadro: kadro,
+                        ),
+
+                        // 3. OYUNCU KARTLARI LİSTESİ (SAĞLIK, GELİŞTİR, SAT)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'OYUNCU KARTLARI',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: OnBirlikColors.emeraldPrimary,
+                                      letterSpacing: 1.2,
+                                    ),
+                                  ),
+                                  SizedBox(height: 2),
+                                  Text(
+                                    'Kondisyon, sakatlık ve geliştirme',
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w800,
+                                      color: OnBirlikColors.textPrimary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Text(
+                                'Max 100 Güç',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: OnBirlikColors.goldAccent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        const SizedBox(height: 12),
+
+                        if (tumKartlar.isEmpty)
+                          Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 16),
+                            padding: const EdgeInsets.all(18),
+                            decoration: BoxDecoration(
+                              color: OnBirlikColors.inputFill,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: OnBirlikColors.borderSubtle,
+                              ),
+                            ),
+                            child: const Text(
+                              'Kadronuzda henüz oyuncu bulunmuyor. Mağaza sekmesinden transfer yapabilirsin.',
+                              style: TextStyle(
+                                color: OnBirlikColors.textSecondary,
+                              ),
+                            ),
+                          )
+                        else
+                          ...tumKartlar.map(
+                            (item) => _OyuncuKartiWidget(
+                              item: item,
+                              onSat: () => _islemYap(
+                                context,
+                                () => LigServisi.oyuncuSat(
+                                  ligId: widget.ligId,
+                                  oyuncuId: item.docId,
+                                ),
+                                '${item.oyuncu.tamAd} satıldı.',
+                              ),
+                              onGelistir: () => _islemYap(
+                                context,
+                                () => LigServisi.oyuncuGelistir(
+                                  ligId: widget.ligId,
+                                  oyuncuId: item.docId,
+                                ),
+                                '${item.oyuncu.tamAd} +1 güç kazandı.',
+                              ),
+                              onSaglik: () => _islemYap(
+                                context,
+                                () => LigServisi.oyuncuSaglikYenile(
+                                  ligId: widget.ligId,
+                                  oyuncuId: item.docId,
+                                  tedaviMi: item.sakatMacSayisi > 0,
+                                ),
+                                '${item.oyuncu.tamAd} tam forma döndü.',
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -340,7 +525,6 @@ class KadroEkrani extends StatelessWidget {
     Future<void> Function() islem,
     String basariMesaji,
   ) async {
-    // Kart listeden silinse bile mesaj gösterilebilsin diye önceden alınır.
     final messenger = ScaffoldMessenger.of(context);
     try {
       await islem();
@@ -380,152 +564,6 @@ class KadroEkrani extends StatelessWidget {
         ),
       ],
     );
-  }
-
-  void _maciBaslat(BuildContext context, List<Oyuncu> oyuncularim) {
-    final eksikler = eksikMevkiler(oyuncularim);
-    if (eksikler.isNotEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Maç yapılamaz: ${eksikler.join(', ')}'),
-          backgroundColor: Colors.red[700],
-        ),
-      );
-      return;
-    }
-
-    final evGucu = takimGucuHesapla(oyuncularim);
-    final depGucu = TakimGucu(
-      (evGucu.hucum + (Random().nextInt(10) - 5)).clamp(30.0, 95.0),
-      (evGucu.savunma + (Random().nextInt(10) - 5)).clamp(30.0, 95.0),
-    );
-
-    final simulator = MacSimulatoru();
-    final (evGol, depGol) = simulator.oyna(evGucu, depGucu);
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: OnBirlikColors.inputFill,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Center(
-          child: Text(
-            'MAÇ SONUCU',
-            style: TextStyle(
-              fontWeight: FontWeight.w800,
-              color: OnBirlikColors.textPrimary,
-            ),
-          ),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0E3B2B),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: OnBirlikColors.emeraldPrimary.withValues(alpha: 0.4),
-                ),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Takımım\n(Ev)',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    '$evGol - $depGol',
-                    style: const TextStyle(
-                      color: OnBirlikColors.goldAccent,
-                      fontSize: 32,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const Expanded(
-                    child: Text(
-                      'Rakip\n(Dep)',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              evGol > depGol
-                  ? '🎉 Tebrikler, maçı kazandınız!'
-                  : (evGol == depGol
-                      ? '🤝 Berabere bitti!'
-                      : '❌ Maçı kaybettiniz!'),
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: evGol > depGol
-                    ? OnBirlikColors.emeraldPrimary
-                    : (evGol == depGol
-                        ? OnBirlikColors.goldAccent
-                        : const Color(0xFFF87171)),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Kapat'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _mevkiyeYerlestir(Map<String, Oyuncu?> kadro, Oyuncu oyuncu) {
-    switch (oyuncu.mevki) {
-      case Mevki.kaleci:
-        kadro['GK'] ??= oyuncu;
-        break;
-      case Mevki.forvet:
-        if (kadro['ST1'] == null) {
-          kadro['ST1'] = oyuncu;
-        } else if (kadro['ST2'] == null) {
-          kadro['ST2'] = oyuncu;
-        }
-        break;
-      case Mevki.ortaSaha:
-        if (kadro['LCM'] == null) {
-          kadro['LCM'] = oyuncu;
-        } else if (kadro['RCM'] == null) {
-          kadro['RCM'] = oyuncu;
-        } else if (kadro['LM'] == null) {
-          kadro['LM'] = oyuncu;
-        } else if (kadro['RM'] == null) {
-          kadro['RM'] = oyuncu;
-        }
-        break;
-      case Mevki.defans:
-        if (kadro['CB1'] == null) {
-          kadro['CB1'] = oyuncu;
-        } else if (kadro['CB2'] == null) {
-          kadro['CB2'] = oyuncu;
-        } else if (kadro['LB'] == null) {
-          kadro['LB'] = oyuncu;
-        } else if (kadro['RB'] == null) {
-          kadro['RB'] = oyuncu;
-        }
-        break;
-    }
   }
 }
 
@@ -609,7 +647,6 @@ class _OyuncuKartiWidget extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ÜST SATIR: MEVKİ, AD SOYAD, GÜÇ & MAAŞ
           Row(
             children: [
               Container(
@@ -677,10 +714,7 @@ class _OyuncuKartiWidget extends StatelessWidget {
               ),
             ],
           ),
-
           const SizedBox(height: 12),
-
-          // KONDİSYON / SAKATLIK DURUMU
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -731,10 +765,7 @@ class _OyuncuKartiWidget extends StatelessWidget {
               ),
             ),
           ),
-
           const SizedBox(height: 12),
-
-          // AKSİYON BUTONLARI (+1 GÜÇ, DİNLENDİR/TEDAVİ, SAT)
           Row(
             children: [
               Expanded(

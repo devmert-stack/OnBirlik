@@ -107,18 +107,18 @@ class _AnaSayfaState extends State<AnaSayfa> {
           stream: LigServisi.benimLigler(),
           builder: (context, snapshot) {
             final docs = snapshot.data?.docs ?? [];
-            // Önce devam eden lig, hepsi bittiyse ilk lig gösterilir.
-            final ilkLig = docs.isEmpty
-                ? null
-                : docs.firstWhere(
-                    (d) => d.data()['durum'] != 'bitti',
-                    orElse: () => docs.first,
-                  );
+            LigBelgesi? ilkLig;
+            for (final doc in docs) {
+              final d = doc.data();
+              if (d['durum'] != 'bitti') {
+                ilkLig = doc;
+                break;
+              }
+            }
+            ilkLig ??= docs.isNotEmpty ? docs.first : null;
             final ilkLigData = ilkLig?.data();
 
             final String? aktifLigId = ilkLig?.id;
-            final int aktifHafta =
-                (ilkLigData?['aktifHafta'] as num?)?.toInt() ?? 1;
             final uyelerMap = Map<String, dynamic>.from(
               (ilkLigData?['uyeler'] as Map?) ?? {},
             );
@@ -167,7 +167,6 @@ class _AnaSayfaState extends State<AnaSayfa> {
                                 ],
                               ),
                             ),
-                            // Global Lig Keşfet Butonu
                             GestureDetector(
                               onTap: () {
                                 if (globalDolu) {
@@ -205,7 +204,6 @@ class _AnaSayfaState extends State<AnaSayfa> {
                               ),
                             ),
                             const SizedBox(width: 10),
-                            // Baş Harf / Hesap Menüsü
                             GestureDetector(
                               onTap: () => hesapMenusuAc(context),
                               child: Container(
@@ -686,59 +684,38 @@ class _AnaSayfaState extends State<AnaSayfa> {
                   ),
                 ),
 
-                // 6. ALT NAVİGASYON BARI (5 SEKMELİ: + MAĞAZA)
+                // 6. ALT NAVİGASYON BARI (UYARISIZ TÜM SAYFALARA GEÇİŞ)
                 _AltNavigasyonBari(
                   seciliIndex: _seciliSekme,
                   onSecildi: (index) {
                     setState(() => _seciliSekme = index);
                     if (index == 0) return;
 
-                    if (index == 2) {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => MagazaSayfasi(aktifLigId: aktifLigId),
+                    final Widget hedefSayfa = switch (index) {
+                      1 => KadroEkrani(ligId: aktifLigId ?? ''),
+                      2 => MagazaSayfasi(aktifLigId: aktifLigId),
+                      3 => aktifLigId != null
+                          ? LigDetaySayfasi(
+                              ligId: aktifLigId,
+                              baslangicSekmesi: 3,
+                            )
+                          : const CanliMacEkrani(
+                              evSahibiAdi: 'Ev Sahibi',
+                              deplasmanAdi: 'Deplasman',
+                              tumOlaylar: [],
+                            ),
+                      _ => TakimPerformansSayfasi(
+                          aktifLigId: aktifLigId,
+                          takimAdi: benimTakimAdi,
                         ),
-                      ).then((_) {
-                        if (mounted) setState(() => _seciliSekme = 0);
-                      });
-                      return;
-                    }
+                    };
 
-                    if (aktifLigId == null) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Şu an herhangi bir ligde değilsiniz. Önce bir lige katılın.',
-                          ),
-                        ),
-                      );
-                      setState(() => _seciliSekme = 0);
-                      return;
-                    }
-
-                    if (index == 1) {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => KadroEkrani(ligId: aktifLigId),
-                        ),
-                      ).then((_) {
-                        if (mounted) setState(() => _seciliSekme = 0);
-                      });
-                    } else {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => LigDetaySayfasi(
-                            ligId: aktifLigId,
-                            baslangicSekmesi: index == 3 ? 3 : 5,
-                          ),
-                        ),
-                      ).then((_) {
-                        if (mounted) setState(() => _seciliSekme = 0);
-                      });
-                    }
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => hedefSayfa),
+                    ).then((_) {
+                      if (mounted) setState(() => _seciliSekme = 0);
+                    });
                   },
                 ),
               ],
@@ -923,6 +900,474 @@ class _AnaSayfaState extends State<AnaSayfa> {
 }
 
 /// ========================================================
+/// TAKIM PERFORMANS & İSTATİSTİK SAYFASI (Lig Varken / Yokken)
+/// ========================================================
+class TakimPerformansSayfasi extends StatelessWidget {
+  final String? aktifLigId;
+  final String takimAdi;
+
+  const TakimPerformansSayfasi({
+    super.key,
+    required this.aktifLigId,
+    required this.takimAdi,
+  });
+
+  String _kisaMevki(String mevki) {
+    final m = mevki.toLowerCase().trim();
+    if (m.contains('kaleci') || m == 'kl') return 'KL';
+    if (m.contains('defans') || m == 'def') return 'DEF';
+    if (m.contains('forvet') || m == 'for' || m == 'fwt') return 'FOR';
+    return 'OS';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+
+    return Scaffold(
+      backgroundColor: OnBirlikColors.bgDark,
+      appBar: AppBar(
+        backgroundColor: OnBirlikColors.bgDark,
+        foregroundColor: OnBirlikColors.textPrimary,
+        elevation: 0,
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'TAKIM PERFORMANSI',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: OnBirlikColors.emeraldPrimary,
+                letterSpacing: 1.2,
+              ),
+            ),
+            Text(
+              'İstatistikler',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: OnBirlikColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+      body: aktifLigId == null
+          ? StreamBuilder<LigSorgusu>(
+              stream: LigServisi.benimOyuncularim(''),
+              builder: (context, oyuncuSnap) {
+                final oyuncuDocs = oyuncuSnap.data?.docs ?? [];
+                final oyuncular = oyuncuDocs.map((doc) {
+                  final d = doc.data();
+                  return _OyuncuPerformansSatiri(
+                    adSoyad: '${d['ad'] ?? ''} ${d['soyad'] ?? ''}'.trim(),
+                    mevki: _kisaMevki((d['mevki'] ?? 'OS').toString()),
+                    guc: oyuncuGucu(d),
+                    macSayisi: 0,
+                    dakika: 0,
+                    gol: (d['gol'] as num?)?.toInt() ?? 0,
+                    sariKart: (d['sariKart'] as num?)?.toInt() ?? 0,
+                    kirmiziKart: (d['kirmiziKart'] as num?)?.toInt() ?? 0,
+                  );
+                }).toList()
+                  ..sort((a, b) => b.guc.compareTo(a.guc));
+
+                return _performansIcerigi(
+                  oynanan: 0,
+                  galibiyet: 0,
+                  beraberlik: 0,
+                  maglubiyet: 0,
+                  atilanGol: 0,
+                  yenilenGol: 0,
+                  oyuncular: oyuncular,
+                  ligYokBilgisi: true,
+                );
+              },
+            )
+          : StreamBuilder<List<Mac>>(
+              stream: LigServisi.maclar(aktifLigId!),
+              builder: (context, macSnap) {
+                final tumMaclar = macSnap.data ?? const <Mac>[];
+                final benimMaclar = tumMaclar
+                    .where((m) =>
+                        m.oynandi && (m.evId == uid || m.depId == uid))
+                    .toList();
+
+                int galibiyet = 0;
+                int beraberlik = 0;
+                int maglubiyet = 0;
+                int atilanGol = 0;
+                int yenilenGol = 0;
+
+                for (final m in benimMaclar) {
+                  final evMi = m.evId == uid;
+                  final int attigim =
+                      ((evMi ? m.evGol : m.depGol) as num?)?.toInt() ?? 0;
+                  final int yedigim =
+                      ((evMi ? m.depGol : m.evGol) as num?)?.toInt() ?? 0;
+                  atilanGol += attigim;
+                  yenilenGol += yedigim;
+
+                  if (attigim > yedigim) {
+                    galibiyet++;
+                  } else if (attigim == yedigim) {
+                    beraberlik++;
+                  } else {
+                    maglubiyet++;
+                  }
+                }
+
+                return StreamBuilder<LigSorgusu>(
+                  stream: LigServisi.benimOyuncularim(aktifLigId!),
+                  builder: (context, oyuncuSnap) {
+                    final oyuncuDocs = oyuncuSnap.data?.docs ?? [];
+                    final oyuncular = oyuncuDocs.map((doc) {
+                      final d = doc.data();
+                      final kayitliMac =
+                          (d['oynananMac'] as num?)?.toInt() ??
+                              (d['macSayisi'] as num?)?.toInt();
+                      final kayitliDakika =
+                          (d['dakika'] as num?)?.toInt() ??
+                              (d['oynananDakika'] as num?)?.toInt();
+                      final tahminiMac = kayitliMac ?? benimMaclar.length;
+                      final tahminiDakika =
+                          kayitliDakika ?? (tahminiMac * 90);
+
+                      return _OyuncuPerformansSatiri(
+                        adSoyad: '${d['ad'] ?? ''} ${d['soyad'] ?? ''}'.trim(),
+                        mevki: _kisaMevki((d['mevki'] ?? 'OS').toString()),
+                        guc: oyuncuGucu(d),
+                        macSayisi: tahminiMac,
+                        dakika: tahminiDakika,
+                        gol: (d['gol'] as num?)?.toInt() ?? 0,
+                        sariKart: (d['sariKart'] as num?)?.toInt() ?? 0,
+                        kirmiziKart: (d['kirmiziKart'] as num?)?.toInt() ?? 0,
+                      );
+                    }).toList()
+                      ..sort((a, b) {
+                        if (b.dakika != a.dakika) {
+                          return b.dakika.compareTo(a.dakika);
+                        }
+                        return b.guc.compareTo(a.guc);
+                      });
+
+                    return _performansIcerigi(
+                      oynanan: benimMaclar.length,
+                      galibiyet: galibiyet,
+                      beraberlik: beraberlik,
+                      maglubiyet: maglubiyet,
+                      atilanGol: atilanGol,
+                      yenilenGol: yenilenGol,
+                      oyuncular: oyuncular,
+                      ligYokBilgisi: false,
+                    );
+                  },
+                );
+              },
+            ),
+    );
+  }
+
+  Widget _performansIcerigi({
+    required int oynanan,
+    required int galibiyet,
+    required int beraberlik,
+    required int maglubiyet,
+    required int atilanGol,
+    required int yenilenGol,
+    required List<_OyuncuPerformansSatiri> oyuncular,
+    required bool ligYokBilgisi,
+  }) {
+    final double galibiyetOrani =
+        oynanan == 0 ? 0.0 : (galibiyet / oynanan) * 100.0;
+    final int averaj = atilanGol - yenilenGol;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // TAKIM GENEL PERFORMANS KARTI
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF103527),
+                  Color(0xFF0A1D16),
+                ],
+              ),
+              border: Border.all(
+                color: OnBirlikColors.emeraldPrimary.withValues(alpha: 0.28),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      takimAdi.toUpperCase(),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: OnBirlikColors.emeraldPrimary,
+                        letterSpacing: 1.0,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: OnBirlikColors.emeraldPrimary
+                            .withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '%${galibiyetOrani.toStringAsFixed(0)} Galibiyet',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: OnBirlikColors.emeraldPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    _ozetKutusu('MAÇ', '$oynanan', OnBirlikColors.textPrimary),
+                    _ozetKutusu(
+                        'GALİBİYET', '$galibiyet', OnBirlikColors.emeraldPrimary),
+                    _ozetKutusu(
+                        'BERABERLİK', '$beraberlik', OnBirlikColors.goldAccent),
+                    _ozetKutusu(
+                        'MAĞLUBİYET', '$maglubiyet', const Color(0xFFF87171)),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    Text(
+                      'Atılan Gol: $atilanGol',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: OnBirlikColors.textSecondary,
+                      ),
+                    ),
+                    Text(
+                      'Yenilen Gol: $yenilenGol',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: OnBirlikColors.textSecondary,
+                      ),
+                    ),
+                    Text(
+                      'Averaj: ${averaj >= 0 ? '+$averaj' : '$averaj'}',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: OnBirlikColors.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 22),
+
+          const Text(
+            'OYUNCU SÜRE VE PERFORMANSI',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: OnBirlikColors.emeraldPrimary,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Kadro Katkı Raporu',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: OnBirlikColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          if (oyuncular.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: OnBirlikColors.inputFill,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: OnBirlikColors.borderSubtle),
+              ),
+              child: Text(
+                ligYokBilgisi
+                    ? 'Henüz aktif bir lige katılmadığın için oynanmış maç ve oyuncu süresi kaydı 0 görünüyor. Bir lige katılıp maç yaptıkça oyuncularının maç ve dakika istatistikleri burada listelenir.'
+                    : 'Kadronuzda henüz oyuncu bulunmuyor.',
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: OnBirlikColors.textSecondary,
+                  height: 1.45,
+                ),
+              ),
+            )
+          else
+            ...oyuncular.map((o) {
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(13),
+                decoration: BoxDecoration(
+                  color: OnBirlikColors.inputFill,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: OnBirlikColors.borderSubtle),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: OnBirlikColors.emeraldPrimary
+                            .withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Center(
+                        child: Text(
+                          o.mevki,
+                          style: const TextStyle(
+                            color: OnBirlikColors.emeraldPrimary,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            o.adSoyad,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: OnBirlikColors.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${o.macSayisi} Maç • ${o.dakika} dk • Güç ${o.guc}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: OnBirlikColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          '⚽ ${o.gol}',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: OnBirlikColors.emeraldPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '🟨 ${o.sariKart}  🟥 ${o.kirmiziKart}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: OnBirlikColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  Widget _ozetKutusu(String etiket, String deger, Color renk) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            deger,
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              color: renk,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            etiket,
+            style: const TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              color: OnBirlikColors.textSecondary,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OyuncuPerformansSatiri {
+  final String adSoyad;
+  final String mevki;
+  final int guc;
+  final int macSayisi;
+  final int dakika;
+  final int gol;
+  final int sariKart;
+  final int kirmiziKart;
+
+  const _OyuncuPerformansSatiri({
+    required this.adSoyad,
+    required this.mevki,
+    required this.guc,
+    required this.macSayisi,
+    required this.dakika,
+    required this.gol,
+    required this.sariKart,
+    required this.kirmiziKart,
+  });
+}
+
+/// ========================================================
 /// CANLI MENAJER DURUM KARTI (Birlik + Kadro + Maaş)
 /// ========================================================
 class _CanliMenajerDurumKarti extends StatelessWidget {
@@ -933,10 +1378,30 @@ class _CanliMenajerDurumKarti extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (aktifLigId == null) {
-      return const _MenajerDurumKarti(
-        birlikBakiye: 0,
-        kadroSayisi: 0,
-        macBasiMaas: 0,
+      return StreamBuilder<LigBelgesi>(
+        stream: LigServisi.kullaniciProfiliStream(),
+        builder: (context, profilSnap) {
+          final bakiye =
+              (profilSnap.data?.data()?['birlik'] as num?)?.toDouble() ??
+                  LigServisi.baslangicButcesi;
+
+          return StreamBuilder<LigSorgusu>(
+            stream: LigServisi.benimOyuncularim(''),
+            builder: (context, kadroSnap) {
+              final oyuncular = kadroSnap.data?.docs ?? [];
+              var toplamMaas = 0.0;
+              for (final doc in oyuncular) {
+                toplamMaas += Ekonomi.maas(oyuncuGucu(doc.data()));
+              }
+
+              return _MenajerDurumKarti(
+                birlikBakiye: bakiye,
+                kadroSayisi: oyuncular.length,
+                macBasiMaas: toplamMaas,
+              );
+            },
+          );
+        },
       );
     }
 
@@ -1674,7 +2139,7 @@ class _MagazaSayfasiState extends State<MagazaSayfasi> {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
             child: _CanliMenajerDurumKarti(aktifLigId: widget.aktifLigId),
           ),
-          if (widget.aktifLigId != null)
+          if (widget.aktifLigId != null && widget.aktifLigId!.trim().isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: ReklamButonu(ligId: widget.aktifLigId!),
@@ -1689,19 +2154,8 @@ class _MagazaSayfasiState extends State<MagazaSayfasi> {
 
   Widget _transferSekmesi(BuildContext context) {
     final mevkiler = ['TÜMÜ', 'KL', 'DEF', 'OS', 'FOR'];
-
-    if (widget.aktifLigId == null) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'Şu an herhangi bir ligde değilsiniz. Transfer pazarını açmak için önce bir lige katılın.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: OnBirlikColors.textSecondary),
-          ),
-        ),
-      );
-    }
+    final ligId = widget.aktifLigId ?? '';
+    final ligYok = ligId.trim().isEmpty;
 
     return Column(
       children: [
@@ -1735,178 +2189,194 @@ class _MagazaSayfasiState extends State<MagazaSayfasi> {
           ),
         ),
         Expanded(
-          child: StreamBuilder<LigBelgesi>(
-            stream: LigServisi.benimTakim(widget.aktifLigId!),
-            builder: (context, takimSnap) {
-              final bakiye =
-                  (takimSnap.data?.data()?['butce'] as num?)?.toDouble() ?? 0.0;
+          child: ligYok
+              ? StreamBuilder<LigBelgesi>(
+                  stream: LigServisi.kullaniciProfiliStream(),
+                  builder: (context, profilSnap) {
+                    final bakiye = (profilSnap.data?.data()?['birlik'] as num?)
+                            ?.toDouble() ??
+                        LigServisi.baslangicButcesi;
+                    return _pazarListesi(
+                      context: context,
+                      ligId: '',
+                      bakiye: bakiye,
+                    );
+                  },
+                )
+              : StreamBuilder<LigBelgesi>(
+                  stream: LigServisi.benimTakim(ligId),
+                  builder: (context, takimSnap) {
+                    final bakiye = (takimSnap.data?.data()?['butce'] as num?)
+                            ?.toDouble() ??
+                        0.0;
+                    return _pazarListesi(
+                      context: context,
+                      ligId: ligId,
+                      bakiye: bakiye,
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
 
-              return StreamBuilder<LigSorgusu>(
-                stream: LigServisi.benimOyuncularim(widget.aktifLigId!),
-                builder: (context, kadroSnap) {
-                  final kadroSayisi = kadroSnap.data?.docs.length ?? 0;
-                  final bool kadroDolu = kadroSayisi >= LigServisi.kadroSiniri;
+  Widget _pazarListesi({
+    required BuildContext context,
+    required String ligId,
+    required double bakiye,
+  }) {
+    return StreamBuilder<LigSorgusu>(
+      stream: LigServisi.benimOyuncularim(ligId),
+      builder: (context, kadroSnap) {
+        final kadroSayisi = kadroSnap.data?.docs.length ?? 0;
+        final bool kadroDolu = kadroSayisi >= LigServisi.kadroSiniri;
 
-                  return StreamBuilder<LigSorgusu>(
-                    stream: LigServisi.oyuncular(widget.aktifLigId!),
-                    builder: (context, pazarSnap) {
-                      if (!pazarSnap.hasData) {
-                        return const Center(
-                          child: CircularProgressIndicator(
-                            color: OnBirlikColors.emeraldPrimary,
-                          ),
-                        );
-                      }
+        return StreamBuilder<LigSorgusu>(
+          stream: LigServisi.oyuncular(ligId),
+          builder: (context, pazarSnap) {
+            if (!pazarSnap.hasData) {
+              return const Center(
+                child: CircularProgressIndicator(
+                  color: OnBirlikColors.emeraldPrimary,
+                ),
+              );
+            }
 
-                      var liste = pazarSnap.data!.docs
-                          .where((d) => d.data()['takimId'] == null)
-                          .toList();
+            var liste = pazarSnap.data!.docs
+                .where((d) => d.data()['takimId'] == null)
+                .toList();
 
-                      if (_seciliMevki != 'TÜMÜ') {
-                        liste = liste
-                            .where((d) =>
-                                _kisaMevki(
-                                    (d.data()['mevki'] ?? '').toString()) ==
-                                _seciliMevki)
-                            .toList();
-                      }
+            if (_seciliMevki != 'TÜMÜ') {
+              liste = liste
+                  .where((d) =>
+                      _kisaMevki((d.data()['mevki'] ?? '').toString()) ==
+                      _seciliMevki)
+                  .toList();
+            }
 
-                      if (liste.isEmpty) {
-                        return const Center(
+            if (liste.isEmpty) {
+              return const Center(
+                child: Text(
+                  'Bu mevkide uygun oyuncu bulunamadı.',
+                  style: TextStyle(color: OnBirlikColors.textSecondary),
+                ),
+              );
+            }
+
+            return ListView.builder(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+              itemCount: liste.length,
+              itemBuilder: (context, i) {
+                final doc = liste[i];
+                final d = doc.data();
+                final mevki = _kisaMevki((d['mevki'] ?? 'OS').toString());
+                final renk = _mevkiRenk((d['mevki'] ?? 'OS').toString());
+                final guc = oyuncuGucu(d);
+                final fiyat = (d['fiyat'] as num?)?.toDouble() ?? 25.0;
+                final maas = Ekonomi.maas(guc);
+                final alabilir = !kadroDolu && bakiye >= fiyat;
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    color: OnBirlikColors.inputFill,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: OnBirlikColors.borderSubtle),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: renk.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Center(
                           child: Text(
-                            'Bu mevkide uygun oyuncu bulunamadı.',
-                            style:
-                                TextStyle(color: OnBirlikColors.textSecondary),
-                          ),
-                        );
-                      }
-
-                      return ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-                        itemCount: liste.length,
-                        itemBuilder: (context, i) {
-                          final doc = liste[i];
-                          final d = doc.data();
-                          final mevki =
-                              _kisaMevki((d['mevki'] ?? 'OS').toString());
-                          final renk =
-                              _mevkiRenk((d['mevki'] ?? 'OS').toString());
-                          final guc = oyuncuGucu(d);
-                          final fiyat =
-                              (d['fiyat'] as num?)?.toDouble() ?? 25.0;
-                          final maas = Ekonomi.maas(guc);
-                          final alabilir = !kadroDolu && bakiye >= fiyat;
-
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 10),
-                            padding: const EdgeInsets.all(13),
-                            decoration: BoxDecoration(
-                              color: OnBirlikColors.inputFill,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                  color: OnBirlikColors.borderSubtle),
+                            mevki,
+                            style: TextStyle(
+                              color: renk,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
                             ),
-                            child: Row(
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${d['ad']} ${d['soyad']}',
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: OnBirlikColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
                               children: [
-                                Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    color: renk.withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      mevki,
-                                      style: TextStyle(
-                                        color: renk,
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ),
+                                _etiketChip(
+                                  'GÜÇ $guc',
+                                  OnBirlikColors.goldAccent,
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        '${d['ad']} ${d['soyad']}',
-                                        style: const TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w700,
-                                          color: OnBirlikColors.textPrimary,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 5),
-                                      Wrap(
-                                        spacing: 8,
-                                        runSpacing: 4,
-                                        children: [
-                                          _etiketChip(
-                                            'GÜÇ $guc',
-                                            OnBirlikColors.goldAccent,
-                                          ),
-                                          _etiketChip(
-                                            '${fiyat.toStringAsFixed(1)} Birlik',
-                                            OnBirlikColors.emeraldPrimary,
-                                          ),
-                                          _etiketChip(
-                                            'Maaş: -${maas.toStringAsFixed(1)}/maç',
-                                            OnBirlikColors.textSecondary,
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
+                                _etiketChip(
+                                  '${fiyat.toStringAsFixed(1)} Birlik',
+                                  OnBirlikColors.emeraldPrimary,
                                 ),
-                                ElevatedButton(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: alabilir
-                                        ? OnBirlikColors.emeraldPrimary
-                                        : Colors.grey.shade800,
-                                    foregroundColor: Colors.white,
-                                    elevation: 0,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                  ),
-                                  onPressed: alabilir
-                                      ? () async {
-                                          try {
-                                            await LigServisi.oyuncuAl(
-                                              ligId: widget.aktifLigId!,
-                                              oyuncuId: doc.id,
-                                            );
-                                          } catch (e) {
-                                            if (context.mounted) {
-                                              ScaffoldMessenger.of(context)
-                                                  .showSnackBar(
-                                                SnackBar(
-                                                    content:
-                                                        Text(e.toString())),
-                                              );
-                                            }
-                                          }
-                                        }
-                                      : null,
-                                  child: Text(kadroDolu ? 'Dolu' : 'Al'),
+                                _etiketChip(
+                                  'Maaş: -${maas.toStringAsFixed(1)}/maç',
+                                  OnBirlikColors.textSecondary,
                                 ),
                               ],
                             ),
-                          );
-                        },
-                      );
-                    },
-                  );
-                },
-              );
-            },
-          ),
-        ),
-      ],
+                          ],
+                        ),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: alabilir
+                              ? OnBirlikColors.emeraldPrimary
+                              : Colors.grey.shade800,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onPressed: alabilir
+                            ? () async {
+                                try {
+                                  await LigServisi.oyuncuAl(
+                                    ligId: ligId,
+                                    oyuncuId: doc.id,
+                                  );
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                }
+                              }
+                            : null,
+                        child: Text(kadroDolu ? 'Dolu' : 'Al'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
     );
   }
 
@@ -2217,7 +2687,6 @@ class LigDetaySayfasi extends StatelessWidget {
         final int tabSayisi = isKurulum ? 3 : 6;
 
         return DefaultTabController(
-          // Yalnızca sekme sayısı değişince yeniden kurulur.
           key: ValueKey(isKurulum),
           length: tabSayisi,
           initialIndex:
@@ -2799,22 +3268,34 @@ class _KadromSekmesi extends StatelessWidget {
           child: SizedBox(
             width: double.infinity,
             height: 48,
-            child: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: OnBirlikColors.emeraldPrimary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-              ),
-              icon: const Icon(Icons.sports_soccer),
-              label: const Text('Kadro Kartları & Saha (4-4-2)',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => KadroEkrani(ligId: ligId),
+            child: StreamBuilder<LigBelgesi>(
+              stream: LigServisi.benimTakim(ligId),
+              builder: (context, takimSnap) {
+                final dizilis =
+                    (takimSnap.data?.data()?['dizilis'] ?? '4-4-2').toString();
+                return ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: OnBirlikColors.emeraldPrimary,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
                   ),
+                  icon: const Icon(Icons.sports_soccer),
+                  label: Text(
+                    'Kadro Kartları & Saha ($dizilis)',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => KadroEkrani(ligId: ligId),
+                      ),
+                    );
+                  },
                 );
               },
             ),
@@ -2930,8 +3411,6 @@ class _FiksturSekmesi extends StatelessWidget {
                     ikon: Icons.mic,
                     etiket: '$aktifHafta. Haftayı Canlı Oynat',
                     onPressed: () async {
-                      // Son haftada bu buton ekrandan kalktığı için
-                      // navigator ve messenger beklemeden önce alınır.
                       final navigator = Navigator.of(context);
                       final messenger = ScaffoldMessenger.of(context);
                       try {
@@ -2948,7 +3427,6 @@ class _FiksturSekmesi extends StatelessWidget {
                                 evSahibiAdi: benimMac.evAd,
                                 deplasmanAdi: benimMac.depAd,
                                 tumOlaylar: benimMac.olaylar,
-                                finansOzeti: benimMac.finansOzeti(uid),
                               ),
                             ),
                           );
@@ -3025,8 +3503,6 @@ class _FiksturSekmesi extends StatelessWidget {
                               evSahibiAdi: mac.evAd,
                               deplasmanAdi: mac.depAd,
                               tumOlaylar: mac.olaylar,
-                              finansOzeti: mac.finansOzeti(uid),
-                              anindaGoster: true,
                             ),
                           ),
                         );
@@ -3196,51 +3672,51 @@ class _PuanTablosuSekmesi extends StatelessWidget {
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: DataTable(
-            columnSpacing: 16,
-            headingRowColor:
-                WidgetStateProperty.all(OnBirlikColors.inputFill),
-            columns: const [
-              DataColumn(
-                  label: Text('Takım',
-                      style: TextStyle(fontWeight: FontWeight.bold))),
-              DataColumn(
-                  label: Text('O', style: TextStyle(fontWeight: FontWeight.bold)),
-                  numeric: true),
-              DataColumn(
-                  label: Text('G', style: TextStyle(fontWeight: FontWeight.bold)),
-                  numeric: true),
-              DataColumn(
-                  label: Text('B', style: TextStyle(fontWeight: FontWeight.bold)),
-                  numeric: true),
-              DataColumn(
-                  label: Text('M', style: TextStyle(fontWeight: FontWeight.bold)),
-                  numeric: true),
-              DataColumn(
-                  label:
-                      Text('AV', style: TextStyle(fontWeight: FontWeight.bold)),
-                  numeric: true),
-              DataColumn(
-                  label: Text('P', style: TextStyle(fontWeight: FontWeight.bold)),
-                  numeric: true),
-            ],
-            rows: tablo.map((satir) {
-              return DataRow(
-                cells: [
-                  DataCell(Text(satir.takimAdi,
-                      style: const TextStyle(fontWeight: FontWeight.w600))),
-                  DataCell(Text('${satir.oynanan}')),
-                  DataCell(Text('${satir.galibiyet}')),
-                  DataCell(Text('${satir.beraberlik}')),
-                  DataCell(Text('${satir.maglubiyet}')),
-                  DataCell(Text('${satir.averaj}')),
-                  DataCell(Text('${satir.puan}',
-                      style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: OnBirlikColors.emeraldPrimary))),
-                ],
-              );
-            }).toList(),
-          ),
+              columnSpacing: 16,
+              headingRowColor:
+                  WidgetStateProperty.all(OnBirlikColors.inputFill),
+              columns: const [
+                DataColumn(
+                    label: Text('Takım',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('O', style: TextStyle(fontWeight: FontWeight.bold)),
+                    numeric: true),
+                DataColumn(
+                    label: Text('G', style: TextStyle(fontWeight: FontWeight.bold)),
+                    numeric: true),
+                DataColumn(
+                    label: Text('B', style: TextStyle(fontWeight: FontWeight.bold)),
+                    numeric: true),
+                DataColumn(
+                    label: Text('M', style: TextStyle(fontWeight: FontWeight.bold)),
+                    numeric: true),
+                DataColumn(
+                    label:
+                        Text('AV', style: TextStyle(fontWeight: FontWeight.bold)),
+                    numeric: true),
+                DataColumn(
+                    label: Text('P', style: TextStyle(fontWeight: FontWeight.bold)),
+                    numeric: true),
+              ],
+              rows: tablo.map((satir) {
+                return DataRow(
+                  cells: [
+                    DataCell(Text(satir.takimAdi,
+                        style: const TextStyle(fontWeight: FontWeight.w600))),
+                    DataCell(Text('${satir.oynanan}')),
+                    DataCell(Text('${satir.galibiyet}')),
+                    DataCell(Text('${satir.beraberlik}')),
+                    DataCell(Text('${satir.maglubiyet}')),
+                    DataCell(Text('${satir.averaj}')),
+                    DataCell(Text('${satir.puan}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: OnBirlikColors.emeraldPrimary))),
+                  ],
+                );
+              }).toList(),
+            ),
           ),
         );
       },
@@ -3256,6 +3732,8 @@ class _IstatistiklerSekmesi extends StatelessWidget {
   final Map<String, dynamic> ligData;
 
   const _IstatistiklerSekmesi({required this.ligId, required this.ligData});
+
+  int _intDeger(dynamic v) => (v as num?)?.toInt() ?? 0;
 
   @override
   Widget build(BuildContext context) {
@@ -3275,22 +3753,22 @@ class _IstatistiklerSekmesi extends StatelessWidget {
         final tumDocs = snapshot.data!.docs;
 
         final golculer = tumDocs
-            .where((d) => ((d.data()['gol'] as num?)?.toInt() ?? 0) > 0)
+            .where((d) => _intDeger(d.data()['gol']) > 0)
             .toList()
-          ..sort((a, b) => ((b.data()['gol'] as num?)?.toInt() ?? 0)
-              .compareTo((a.data()['gol'] as num?)?.toInt() ?? 0));
+          ..sort((a, b) =>
+              _intDeger(b.data()['gol']).compareTo(_intDeger(a.data()['gol'])));
 
         final kartlilar = tumDocs.where((d) {
-          final sari = (d.data()['sariKart'] as num?)?.toInt() ?? 0;
-          final kirmizi = (d.data()['kirmiziKart'] as num?)?.toInt() ?? 0;
+          final sari = _intDeger(d.data()['sariKart']);
+          final kirmizi = _intDeger(d.data()['kirmiziKart']);
           return sari > 0 || kirmizi > 0;
         }).toList()
           ..sort((a, b) {
-            final kA = (a.data()['kirmiziKart'] as num?)?.toInt() ?? 0;
-            final kB = (b.data()['kirmiziKart'] as num?)?.toInt() ?? 0;
+            final kA = _intDeger(a.data()['kirmiziKart']);
+            final kB = _intDeger(b.data()['kirmiziKart']);
             if (kB != kA) return kB.compareTo(kA);
-            final sA = (a.data()['sariKart'] as num?)?.toInt() ?? 0;
-            final sB = (b.data()['sariKart'] as num?)?.toInt() ?? 0;
+            final sA = _intDeger(a.data()['sariKart']);
+            final sB = _intDeger(b.data()['sariKart']);
             return sB.compareTo(sA);
           });
 
@@ -3317,8 +3795,7 @@ class _IstatistiklerSekmesi extends StatelessWidget {
                             itemCount: golculer.length,
                             itemBuilder: (context, index) {
                               final d = golculer[index].data();
-                              final golSayisi =
-                                  (d['gol'] as num?)?.toInt() ?? 0;
+                              final int golSayisi = _intDeger(d['gol']);
                               final takimId = d['takimId']?.toString() ?? '';
                               final takimAdi =
                                   uyeler[takimId] ?? 'Serbest Oyuncu';
@@ -3372,10 +3849,8 @@ class _IstatistiklerSekmesi extends StatelessWidget {
                             itemCount: kartlilar.length,
                             itemBuilder: (context, index) {
                               final d = kartlilar[index].data();
-                              final sari =
-                                  (d['sariKart'] as num?)?.toInt() ?? 0;
-                              final kirmizi =
-                                  (d['kirmiziKart'] as num?)?.toInt() ?? 0;
+                              final int sari = _intDeger(d['sariKart']);
+                              final int kirmizi = _intDeger(d['kirmiziKart']);
                               final takimId = d['takimId']?.toString() ?? '';
                               final takimAdi =
                                   uyeler[takimId] ?? 'Serbest Oyuncu';

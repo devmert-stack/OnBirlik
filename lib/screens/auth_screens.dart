@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../lig_servisi.dart';
 import '../theme/onbirlik_theme.dart';
 import '../widgets/stadium_auth_shell.dart';
 import 'yasal_ekranlar.dart';
@@ -86,10 +87,23 @@ class _LoginScreenState extends State<LoginScreen> {
 
     setState(() => _isLoading = true);
     try {
-      await FirebaseAuth.instance.signInWithEmailAndPassword(
+      final credential =
+          await FirebaseAuth.instance.signInWithEmailAndPassword(
         email: email,
         password: password,
       );
+      final user = credential.user;
+      if (user != null) {
+        try {
+          await LigServisi.kullaniciProfiliHazirla(
+            uid: user.uid,
+            kullaniciAdi: user.displayName,
+            email: user.email,
+          );
+        } catch (e) {
+          debugPrint('Giriş sonrası profil hazırlanamadı: $e');
+        }
+      }
       if (!mounted) return;
       widget.onAuthenticated();
     } on FirebaseAuthException catch (e) {
@@ -163,6 +177,7 @@ class _LoginScreenState extends State<LoginScreen> {
           TextField(
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
             decoration: const InputDecoration(
               hintText: 'ornek@eposta.com',
               prefixIcon: Icon(
@@ -177,6 +192,8 @@ class _LoginScreenState extends State<LoginScreen> {
           TextField(
             controller: _passwordController,
             obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _handleLogin(),
             decoration: InputDecoration(
               hintText: 'En az 8 karakter',
               prefixIcon: const Icon(
@@ -327,6 +344,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
           }
 
           try {
+            await LigServisi.kullaniciProfiliHazirla(
+              uid: user.uid,
+              kullaniciAdi: username,
+              email: email,
+            );
+          } catch (e) {
+            debugPrint('Kayıt sonrası profil hazırlanamadı: $e');
+          }
+
+          try {
             await user.sendEmailVerification();
           } catch (e) {
             debugPrint('Doğrulama linki gönderilemedi: $e');
@@ -385,6 +412,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           const _FieldLabel('KULLANICI ADI'),
           TextField(
             controller: _usernameController,
+            textInputAction: TextInputAction.next,
             decoration: const InputDecoration(
               hintText: 'Takım menajeri',
               prefixIcon: Icon(
@@ -399,6 +427,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           TextField(
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
             decoration: const InputDecoration(
               hintText: 'ornek@eposta.com',
               prefixIcon: Icon(
@@ -413,6 +442,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
           TextField(
             controller: _passwordController,
             obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _handleRegister(),
             decoration: InputDecoration(
               hintText: 'En az 8 karakter',
               prefixIcon: const Icon(
