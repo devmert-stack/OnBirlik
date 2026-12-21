@@ -62,6 +62,12 @@ class LigServisi {
     return _db.collection('users').doc(user.uid).snapshots();
   }
 
+  /// Tek bakiye okuyucusu: kullanıcı dokümanındaki `birlik` değerini döndürür.
+  static double _profilBakiyesi(VeriHaritasi? userData) {
+    final v = userData?['birlik'] ?? userData?['butce'];
+    return (v as num?)?.toDouble() ?? baslangicButcesi;
+  }
+
   /// Kullanıcının mağaza havuzunda oyuncu yoksa 50-60 güç aralığında 50 oyuncu yükler.
   static Future<void> kullaniciMagazaHavuzuHazirla(String uid) async {
     final magazaRef =
@@ -109,7 +115,7 @@ class LigServisi {
         guncel['seciliDizilis'] = seciliDizilis.trim();
       }
       if (!snap.exists || data['birlik'] == null) {
-        guncel['birlik'] = baslangicButcesi;
+        guncel['birlik'] = _profilBakiyesi(data);
       }
       if (!snap.exists || data['tutorialGoruldu'] == null) {
         guncel['tutorialGoruldu'] = false;
@@ -226,10 +232,7 @@ class LigServisi {
 
     final batch = _db.batch();
     if (!takimSnap.exists) {
-      batch.set(takimRef, {
-        ..._yeniTakim('Takımım', butce: baslangicButcesi),
-        'dizilis': dizilis,
-      });
+      batch.set(takimRef, _yeniTakim('Takımım', dizilis: dizilis));
     } else {
       batch.update(takimRef, {'dizilis': dizilis});
     }
@@ -319,12 +322,10 @@ class LigServisi {
 
   static VeriHaritasi _yeniTakim(
     String ad, {
-    double butce = 0.0,
     String dizilis = '4-4-2',
   }) =>
       {
         'ad': ad,
-        'butce': butce,
         'dizilis': dizilis,
         'kadro': <String>[],
       };
@@ -344,14 +345,22 @@ class LigServisi {
     }
 
     final uid = _uid;
-    final userSnap = await _db.collection('users').doc(uid).get();
-    final kayitliDizilis =
-        (userSnap.data()?['seciliDizilis'] ?? '4-4-2').toString();
+    final userRef = _db.collection('users').doc(uid);
+    final userSnap = await userRef.get();
+    final userData = userSnap.data() ?? <String, dynamic>{};
+    final kayitliDizilis = (userData['seciliDizilis'] ?? '4-4-2').toString();
 
     final ligRef = _ligler.doc();
     final havuz = OyuncuUretici(seed: Random().nextInt(1 << 30)).havuzUret();
 
     final batch = _db.batch();
+    if (!userSnap.exists || userData['birlik'] == null) {
+      batch.set(
+        userRef,
+        {'birlik': _profilBakiyesi(userData)},
+        SetOptions(merge: true),
+      );
+    }
     batch.set(ligRef, {
       'ad': ligAdi,
       'davetKodu': kod,
@@ -406,9 +415,10 @@ class LigServisi {
     if (ligId.trim().isEmpty) throw LigHatasi('Geçersiz lig kimliği.');
     final uid = _uid;
     final ref = _ligler.doc(ligId);
-    final userSnap = await _db.collection('users').doc(uid).get();
-    final kayitliDizilis =
-        (userSnap.data()?['seciliDizilis'] ?? '4-4-2').toString();
+    final userRef = _db.collection('users').doc(uid);
+    final userSnap = await userRef.get();
+    final userData = userSnap.data() ?? <String, dynamic>{};
+    final kayitliDizilis = (userData['seciliDizilis'] ?? '4-4-2').toString();
 
     await _db.runTransaction((tx) async {
       final snap = await tx.get(ref);
@@ -422,6 +432,14 @@ class LigServisi {
       }
       if (uyeIdleri.length >= (veri['maxUye'] as int)) {
         throw LigHatasi('Lig dolu.');
+      }
+
+      if (!userSnap.exists || userData['birlik'] == null) {
+        tx.set(
+          userRef,
+          {'birlik': _profilBakiyesi(userData)},
+          SetOptions(merge: true),
+        );
       }
 
       tx.update(ref, {
@@ -529,10 +547,10 @@ class LigServisi {
     required String oyuncuId,
   }) async {
     final uid = _uid;
+    final userRef = _db.collection('users').doc(uid);
 
-    // Ligsiz mod: kullanıcının kişisel bütçesi ve mağaza havuzundan transfer
+    // Ligsiz mod: kullanıcının tek bakiyesi ve mağaza havuzundan transfer
     if (ligId.trim().isEmpty) {
-      final userRef = _db.collection('users').doc(uid);
       final oyuncuRef = userRef.collection('magazaHavuzu').doc(oyuncuId);
       final kadroRef = userRef.collection('baslangicKadrosu');
 
@@ -552,9 +570,7 @@ class LigServisi {
           throw LigHatasi('Kadro dolu (en fazla $kadroSiniri oyuncu).');
         }
 
-        final butce =
-            ((userData['birlik'] ?? userData['butce']) as num?)?.toDouble() ??
-                baslangicButcesi;
+        final butce = _profilBakiyesi(userData);
         final fiyat = (oyuncu['fiyat'] as num).toDouble();
         if (fiyat > butce) throw LigHatasi('Bütçen yetmiyor.');
 
@@ -577,6 +593,7 @@ class LigServisi {
     final takimRef = lig.collection('takimlar').doc(uid);
 
     await _db.runTransaction((tx) async {
+      final userSnap = await tx.get(userRef);
       final oyuncuSnap = await tx.get(oyuncuRef);
       final takimSnap = await tx.get(takimRef);
       final oyuncu = oyuncuSnap.data();
@@ -590,8 +607,8 @@ class LigServisi {
         throw LigHatasi('Bu oyuncu az önce başka takıma geçti.');
       }
 
-      final kadro = List<String>.from(takim['kadro'] as List);
-      final butce = (takim['butce'] as num).toDouble();
+      final kadro = List<String>.from((takim['kadro'] as List?) ?? const []);
+      final butce = _profilBakiyesi(userSnap.data());
       final fiyat = (oyuncu['fiyat'] as num).toDouble();
 
       if (kadro.length >= kadroSiniri) {
@@ -600,8 +617,12 @@ class LigServisi {
       if (fiyat > butce) throw LigHatasi('Bütçen yetmiyor.');
 
       tx.update(oyuncuRef, {'takimId': uid});
+      tx.set(
+        userRef,
+        {'birlik': _yuvarla(butce - fiyat)},
+        SetOptions(merge: true),
+      );
       tx.update(takimRef, {
-        'butce': _yuvarla(butce - fiyat),
         'kadro': FieldValue.arrayUnion([oyuncuId]),
       });
     });
@@ -612,10 +633,10 @@ class LigServisi {
     required String oyuncuId,
   }) async {
     final uid = _uid;
+    final userRef = _db.collection('users').doc(uid);
 
     // Ligsiz mod: kişisel kadrodan satış
     if (ligId.trim().isEmpty) {
-      final userRef = _db.collection('users').doc(uid);
       final kadroOyuncuRef =
           userRef.collection('baslangicKadrosu').doc(oyuncuId);
       final magazaOyuncuRef = userRef.collection('magazaHavuzu').doc(oyuncuId);
@@ -630,9 +651,7 @@ class LigServisi {
           throw LigHatasi('Oyuncu kadroda bulunamadı.');
         }
 
-        final butce =
-            ((userData['birlik'] ?? userData['butce']) as num?)?.toDouble() ??
-                baslangicButcesi;
+        final butce = _profilBakiyesi(userData);
         final fiyat = (oyuncu['fiyat'] as num).toDouble();
 
         final serbestOyuncu = Map<String, dynamic>.from(oyuncu);
@@ -672,6 +691,7 @@ class LigServisi {
     }
 
     await _db.runTransaction((tx) async {
+      final userSnap = await tx.get(userRef);
       final oyuncuSnap = await tx.get(oyuncuRef);
       final takimSnap = await tx.get(takimRef);
       final oyuncu = oyuncuSnap.data();
@@ -684,12 +704,16 @@ class LigServisi {
         throw LigHatasi('Bu oyuncu senin takımında değil.');
       }
 
-      final butce = (takim['butce'] as num).toDouble();
+      final butce = _profilBakiyesi(userSnap.data());
       final fiyat = (oyuncu['fiyat'] as num).toDouble();
 
       tx.update(oyuncuRef, {'takimId': null});
+      tx.set(
+        userRef,
+        {'birlik': _yuvarla(butce + Ekonomi.satisDegeri(fiyat))},
+        SetOptions(merge: true),
+      );
       tx.update(takimRef, {
-        'butce': _yuvarla(butce + Ekonomi.satisDegeri(fiyat)),
         'kadro': FieldValue.arrayRemove([oyuncuId]),
       });
     });
@@ -703,11 +727,13 @@ class LigServisi {
       throw LigHatasi('Aktif bir lig bulunamadı.');
     }
     final uid = _uid;
+    final userRef = _db.collection('users').doc(uid);
     final lig = _ligler.doc(ligId);
     final oyuncuRef = lig.collection('oyuncular').doc(oyuncuId);
     final takimRef = lig.collection('takimlar').doc(uid);
 
     await _db.runTransaction((tx) async {
+      final userSnap = await tx.get(userRef);
       final oyuncuSnap = await tx.get(oyuncuRef);
       final takimSnap = await tx.get(takimRef);
       final oyuncu = oyuncuSnap.data();
@@ -726,7 +752,7 @@ class LigServisi {
       }
 
       final maliyet = Ekonomi.gelistirmeMaliyeti(guc);
-      final butce = (takim['butce'] as num).toDouble();
+      final butce = _profilBakiyesi(userSnap.data());
       if (butce < maliyet) {
         throw LigHatasi('Bütçen yetmiyor.');
       }
@@ -736,7 +762,11 @@ class LigServisi {
       final yeniFiyat =
           _yuvarla(((oyuncu['fiyat'] as num?)?.toDouble() ?? 20.0) * 1.06);
 
-      tx.update(takimRef, {'butce': _yuvarla(butce - maliyet)});
+      tx.set(
+        userRef,
+        {'birlik': _yuvarla(butce - maliyet)},
+        SetOptions(merge: true),
+      );
       tx.update(oyuncuRef, {
         'guc': guc + 1,
         'hucum': arttir('hucum'),
@@ -757,12 +787,14 @@ class LigServisi {
       throw LigHatasi('Aktif bir lig bulunamadı.');
     }
     final uid = _uid;
+    final userRef = _db.collection('users').doc(uid);
     final lig = _ligler.doc(ligId);
     final oyuncuRef = lig.collection('oyuncular').doc(oyuncuId);
     final takimRef = lig.collection('takimlar').doc(uid);
     final ucret = tedaviMi ? Ekonomi.tedaviUcreti : Ekonomi.dinlenmeUcreti;
 
     await _db.runTransaction((tx) async {
+      final userSnap = await tx.get(userRef);
       final oyuncuSnap = await tx.get(oyuncuRef);
       final takimSnap = await tx.get(takimRef);
       final oyuncu = oyuncuSnap.data();
@@ -781,12 +813,16 @@ class LigServisi {
         throw LigHatasi('Oyuncu zaten tam formda.');
       }
 
-      final butce = (takim['butce'] as num).toDouble();
+      final butce = _profilBakiyesi(userSnap.data());
       if (butce < ucret) {
         throw LigHatasi('Bütçen yetmiyor.');
       }
 
-      tx.update(takimRef, {'butce': _yuvarla(butce - ucret)});
+      tx.set(
+        userRef,
+        {'birlik': _yuvarla(butce - ucret)},
+        SetOptions(merge: true),
+      );
       tx.update(oyuncuRef, {
         'kondisyon': 100,
         'sakatMacSayisi': 0,
@@ -808,15 +844,22 @@ class LigServisi {
     if (ligId.trim().isEmpty) {
       throw LigHatasi('Ödül için önce bir lige katılmalısın.');
     }
-    final takimRef = _ligler.doc(ligId).collection('takimlar').doc(_uid);
+    final uid = _uid;
+    final userRef = _db.collection('users').doc(uid);
+    final takimRef = _ligler.doc(ligId).collection('takimlar').doc(uid);
     await _db.runTransaction((tx) async {
+      final userSnap = await tx.get(userRef);
       final takim = (await tx.get(takimRef)).data();
       if (takim == null) throw LigHatasi('Takımın bulunamadı.');
       final kalan = kalanReklamHakki(takim);
       if (kalan <= 0) throw LigHatasi('Bugünkü reklam hakkın doldu.');
+      final mevcutBakiye = _profilBakiyesi(userSnap.data());
+      tx.set(
+        userRef,
+        {'birlik': _yuvarla(mevcutBakiye + Ekonomi.reklamOdulu)},
+        SetOptions(merge: true),
+      );
       tx.update(takimRef, {
-        'butce': _yuvarla(
-            (takim['butce'] as num).toDouble() + Ekonomi.reklamOdulu),
         'reklamGunu': _bugun(),
         'reklamSayisi': Ekonomi.gunlukReklamSiniri - kalan + 1,
       });
@@ -960,16 +1003,20 @@ class LigServisi {
     final sakatlar = <String, int>{};
     final oynayanlar = <String>{};
     final oynayanTakimlar = <String>{};
-    final butceler = {
-      for (final doc in takimlarSnap.docs)
-        doc.id: (doc.data()['butce'] as num).toDouble(),
-    };
     final batch = _db.batch();
     final oynananMaclar = <Mac>[];
 
     final golArtislari = <String, int>{};
     final sariArtislari = <String, int>{};
     final kirmiziArtislari = <String, int>{};
+
+    final uyeIdleri = List<String>.from((ligData['uyeIdleri'] as List?) ?? const []);
+    final kullaniciBakiyeleri = <String, double>{};
+    for (final uyeId in uyeIdleri) {
+      if (uyeId.startsWith('bot_')) continue;
+      final uSnap = await _db.collection('users').doc(uyeId).get();
+      kullaniciBakiyeleri[uyeId] = _profilBakiyesi(uSnap.data());
+    }
 
     for (final macDoc in haftaMaclariSnap.docs) {
       final m = macDoc.data();
@@ -1013,11 +1060,15 @@ class LigServisi {
         (evId, evGelir - evMaas),
         (depId, depGelir - depMaas),
       ]) {
-        final butce = butceler[takimId];
-        if (butce == null) continue;
-        batch.update(_ligler.doc(ligId).collection('takimlar').doc(takimId), {
-          'butce': FieldValue.increment(_yuvarla(max(net, -butce))),
-        });
+        final mevcut = kullaniciBakiyeleri[takimId];
+        if (mevcut == null) continue;
+        final yeni = _yuvarla(max(0.0, mevcut + net));
+        kullaniciBakiyeleri[takimId] = yeni;
+        batch.set(
+          _db.collection('users').doc(takimId),
+          {'birlik': yeni},
+          SetOptions(merge: true),
+        );
       }
 
       for (final olay in detayliSonuc.olaylar) {

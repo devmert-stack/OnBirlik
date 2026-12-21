@@ -1088,7 +1088,6 @@ class TakimPerformansSayfasi extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // TAKIM GENEL PERFORMANS KARTI
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(16),
@@ -1368,7 +1367,7 @@ class _OyuncuPerformansSatiri {
 }
 
 /// ========================================================
-/// CANLI MENAJER DURUM KARTI (Birlik + Kadro + Maaş)
+/// CANLI MENAJER DURUM KARTI (Tek Bakiye: users/{uid}.birlik)
 /// ========================================================
 class _CanliMenajerDurumKarti extends StatelessWidget {
   final String? aktifLigId;
@@ -1377,42 +1376,15 @@ class _CanliMenajerDurumKarti extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (aktifLigId == null) {
-      return StreamBuilder<LigBelgesi>(
-        stream: LigServisi.kullaniciProfiliStream(),
-        builder: (context, profilSnap) {
-          final bakiye =
-              (profilSnap.data?.data()?['birlik'] as num?)?.toDouble() ??
-                  LigServisi.baslangicButcesi;
-
-          return StreamBuilder<LigSorgusu>(
-            stream: LigServisi.benimOyuncularim(''),
-            builder: (context, kadroSnap) {
-              final oyuncular = kadroSnap.data?.docs ?? [];
-              var toplamMaas = 0.0;
-              for (final doc in oyuncular) {
-                toplamMaas += Ekonomi.maas(oyuncuGucu(doc.data()));
-              }
-
-              return _MenajerDurumKarti(
-                birlikBakiye: bakiye,
-                kadroSayisi: oyuncular.length,
-                macBasiMaas: toplamMaas,
-              );
-            },
-          );
-        },
-      );
-    }
-
     return StreamBuilder<LigBelgesi>(
-      stream: LigServisi.benimTakim(aktifLigId!),
-      builder: (context, takimSnap) {
+      stream: LigServisi.kullaniciProfiliStream(),
+      builder: (context, profilSnap) {
         final bakiye =
-            (takimSnap.data?.data()?['butce'] as num?)?.toDouble() ?? 0.0;
+            (profilSnap.data?.data()?['birlik'] as num?)?.toDouble() ??
+                LigServisi.baslangicButcesi;
 
         return StreamBuilder<LigSorgusu>(
-          stream: LigServisi.benimOyuncularim(aktifLigId!),
+          stream: LigServisi.benimOyuncularim(aktifLigId ?? ''),
           builder: (context, kadroSnap) {
             final oyuncular = kadroSnap.data?.docs ?? [];
             var toplamMaas = 0.0;
@@ -2155,7 +2127,6 @@ class _MagazaSayfasiState extends State<MagazaSayfasi> {
   Widget _transferSekmesi(BuildContext context) {
     final mevkiler = ['TÜMÜ', 'KL', 'DEF', 'OS', 'FOR'];
     final ligId = widget.aktifLigId ?? '';
-    final ligYok = ligId.trim().isEmpty;
 
     return Column(
       children: [
@@ -2189,33 +2160,19 @@ class _MagazaSayfasiState extends State<MagazaSayfasi> {
           ),
         ),
         Expanded(
-          child: ligYok
-              ? StreamBuilder<LigBelgesi>(
-                  stream: LigServisi.kullaniciProfiliStream(),
-                  builder: (context, profilSnap) {
-                    final bakiye = (profilSnap.data?.data()?['birlik'] as num?)
-                            ?.toDouble() ??
-                        LigServisi.baslangicButcesi;
-                    return _pazarListesi(
-                      context: context,
-                      ligId: '',
-                      bakiye: bakiye,
-                    );
-                  },
-                )
-              : StreamBuilder<LigBelgesi>(
-                  stream: LigServisi.benimTakim(ligId),
-                  builder: (context, takimSnap) {
-                    final bakiye = (takimSnap.data?.data()?['butce'] as num?)
-                            ?.toDouble() ??
-                        0.0;
-                    return _pazarListesi(
-                      context: context,
-                      ligId: ligId,
-                      bakiye: bakiye,
-                    );
-                  },
-                ),
+          child: StreamBuilder<LigBelgesi>(
+            stream: LigServisi.kullaniciProfiliStream(),
+            builder: (context, profilSnap) {
+              final bakiye =
+                  (profilSnap.data?.data()?['birlik'] as num?)?.toDouble() ??
+                      LigServisi.baslangicButcesi;
+              return _pazarListesi(
+                context: context,
+                ligId: ligId,
+                bakiye: bakiye,
+              );
+            },
+          ),
         ),
       ],
     );
@@ -2602,9 +2559,9 @@ class GlobalLiglerSayfasi extends StatelessWidget {
 }
 
 /// ========================================================
-/// LİG DETAY SAYFASI (6 Sekmeli Yapı: + Ligden Çıkma)
+/// LİG DETAY SAYFASI (Alt Bar + Tek Çıkış Butonu)
 /// ========================================================
-class LigDetaySayfasi extends StatelessWidget {
+class LigDetaySayfasi extends StatefulWidget {
   final String ligId;
   final int baslangicSekmesi;
 
@@ -2613,6 +2570,19 @@ class LigDetaySayfasi extends StatelessWidget {
     required this.ligId,
     this.baslangicSekmesi = 0,
   });
+
+  @override
+  State<LigDetaySayfasi> createState() => _LigDetaySayfasiState();
+}
+
+class _LigDetaySayfasiState extends State<LigDetaySayfasi> {
+  late int _seciliSekme;
+
+  @override
+  void initState() {
+    super.initState();
+    _seciliSekme = widget.baslangicSekmesi;
+  }
 
   void _ligdenCikOnayi(BuildContext context, String ligAdi) {
     showDialog(
@@ -2637,7 +2607,7 @@ class LigDetaySayfasi extends StatelessWidget {
             onPressed: () async {
               Navigator.pop(ctx);
               try {
-                await LigServisi.ligdenAyril(ligId);
+                await LigServisi.ligdenAyril(widget.ligId);
                 if (context.mounted && Navigator.canPop(context)) {
                   Navigator.pop(context);
                 }
@@ -2659,7 +2629,7 @@ class LigDetaySayfasi extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<LigBelgesi>(
-      stream: LigServisi.lig(ligId),
+      stream: LigServisi.lig(widget.ligId),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
@@ -2682,82 +2652,116 @@ class LigDetaySayfasi extends StatelessWidget {
         final String davetKodu = ligData['davetKodu'] ?? '';
         final int aktifHafta = ligData['aktifHafta'] ?? 1;
         final int toplamHafta = ligData['toplamHafta'] ?? 1;
-
         final bool isKurulum = (durum == 'kurulum');
-        final int tabSayisi = isKurulum ? 3 : 6;
 
-        return DefaultTabController(
-          key: ValueKey(isKurulum),
-          length: tabSayisi,
-          initialIndex:
-              baslangicSekmesi < tabSayisi ? baslangicSekmesi : 0,
-          child: Scaffold(
-            appBar: AppBar(
-              backgroundColor: OnBirlikColors.inputFill,
-              foregroundColor: OnBirlikColors.textPrimary,
-              elevation: 0,
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(ligAdi,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.bold, fontSize: 16)),
-                  Text(
-                    isKurulum
-                        ? 'Lobi (Kod: $davetKodu)'
-                        : 'Hafta: $aktifHafta / $toplamHafta',
+        final sayfalar = <Widget>[
+          _LobiSekmesi(ligId: widget.ligId, ligData: ligData),
+          _OyuncuPazariSekmesi(ligId: widget.ligId, ligData: ligData),
+          _KadromSekmesi(ligId: widget.ligId),
+          if (!isKurulum) ...[
+            _FiksturSekmesi(ligId: widget.ligId, ligData: ligData),
+            _PuanTablosuSekmesi(ligId: widget.ligId, ligData: ligData),
+            _IstatistiklerSekmesi(ligId: widget.ligId, ligData: ligData),
+          ],
+        ];
+
+        final ogeler = <(IconData, IconData, String)>[
+          (Icons.people_outline, Icons.people, 'Lobi'),
+          (Icons.storefront_outlined, Icons.storefront, 'Pazar'),
+          (Icons.shield_outlined, Icons.shield, 'Kadrom'),
+          if (!isKurulum) ...[
+            (Icons.calendar_month_outlined, Icons.calendar_month, 'Fikstür'),
+            (Icons.leaderboard_outlined, Icons.leaderboard, 'Puan'),
+            (Icons.emoji_events_outlined, Icons.emoji_events, 'İstatistik'),
+          ],
+        ];
+
+        final aktifIndex =
+            _seciliSekme < sayfalar.length ? _seciliSekme : 0;
+
+        return Scaffold(
+          appBar: AppBar(
+            backgroundColor: OnBirlikColors.inputFill,
+            foregroundColor: OnBirlikColors.textPrimary,
+            elevation: 0,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(ligAdi,
                     style: const TextStyle(
-                      fontSize: 12,
-                      color: OnBirlikColors.textSecondary,
-                    ),
+                        fontWeight: FontWeight.bold, fontSize: 16)),
+                Text(
+                  isKurulum
+                      ? 'Lobi (Kod: $davetKodu)'
+                      : 'Hafta: $aktifHafta / $toplamHafta',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: OnBirlikColors.textSecondary,
                   ),
-                ],
-              ),
-              actions: [
-                IconButton(
-                  tooltip: 'Ligden Çık',
-                  icon: const Icon(
-                    Icons.exit_to_app_rounded,
-                    color: Color(0xFFF87171),
-                  ),
-                  onPressed: () => _ligdenCikOnayi(context, ligAdi),
                 ),
               ],
-              bottom: TabBar(
-                isScrollable: true,
-                labelColor: OnBirlikColors.emeraldPrimary,
-                unselectedLabelColor: OnBirlikColors.textSecondary,
-                indicatorColor: OnBirlikColors.emeraldPrimary,
-                tabs: [
-                  const Tab(icon: Icon(Icons.people), text: 'Lobi'),
-                  const Tab(icon: Icon(Icons.storefront), text: 'Oyuncu Pazarı'),
-                  const Tab(icon: Icon(Icons.shield), text: 'Kadrom'),
-                  if (!isKurulum) ...[
-                    const Tab(
-                        icon: Icon(Icons.calendar_month), text: 'Fikstür & Maç'),
-                    const Tab(
-                        icon: Icon(Icons.leaderboard), text: 'Puan Tablosu'),
-                    const Tab(
-                        icon: Icon(Icons.emoji_events), text: 'İstatistikler'),
-                  ],
-                ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: 'Ligden Çık',
+                icon: const Icon(
+                  Icons.exit_to_app_rounded,
+                  color: Color(0xFFF87171),
+                ),
+                onPressed: () => _ligdenCikOnayi(context, ligAdi),
+              ),
+            ],
+          ),
+          body: IndexedStack(
+            index: aktifIndex,
+            children: sayfalar,
+          ),
+          bottomNavigationBar: Container(
+            padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
+            decoration: const BoxDecoration(
+              color: Color(0xFF0A110E),
+              border: Border(
+                top: BorderSide(color: OnBirlikColors.borderSubtle),
               ),
             ),
-            body: TabBarView(
-              children: [
-                _LobiSekmesi(
-                  ligId: ligId,
-                  ligData: ligData,
-                  onLigdenCik: () => _ligdenCikOnayi(context, ligAdi),
-                ),
-                _OyuncuPazariSekmesi(ligId: ligId, ligData: ligData),
-                _KadromSekmesi(ligId: ligId),
-                if (!isKurulum) ...[
-                  _FiksturSekmesi(ligId: ligId, ligData: ligData),
-                  _PuanTablosuSekmesi(ligId: ligId, ligData: ligData),
-                  _IstatistiklerSekmesi(ligId: ligId, ligData: ligData),
-                ],
-              ],
+            child: SafeArea(
+              top: false,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: List.generate(ogeler.length, (i) {
+                  final (pasifIkon, aktifIkon, etiket) = ogeler[i];
+                  final aktif = aktifIndex == i;
+                  final renk = aktif
+                      ? OnBirlikColors.emeraldPrimary
+                      : OnBirlikColors.textSecondary;
+
+                  return Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _seciliSekme = i),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(aktif ? aktifIkon : pasifIkon,
+                              color: renk, size: 22),
+                          const SizedBox(height: 4),
+                          Text(
+                            etiket,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight:
+                                  aktif ? FontWeight.w700 : FontWeight.w500,
+                              color: renk,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ),
             ),
           ),
         );
@@ -2772,12 +2776,10 @@ class LigDetaySayfasi extends StatelessWidget {
 class _LobiSekmesi extends StatelessWidget {
   final String ligId;
   final Map<String, dynamic> ligData;
-  final VoidCallback onLigdenCik;
 
   const _LobiSekmesi({
     required this.ligId,
     required this.ligData,
-    required this.onLigdenCik,
   });
 
   @override
@@ -2925,7 +2927,7 @@ class _LobiSekmesi extends StatelessWidget {
           ),
           if (durum == 'kurulum' && benKurucuyum)
             Padding(
-              padding: const EdgeInsets.only(bottom: 10.0),
+              padding: const EdgeInsets.only(bottom: 12.0),
               child: SizedBox(
                 width: double.infinity,
                 height: 50,
@@ -2953,30 +2955,6 @@ class _LobiSekmesi extends StatelessWidget {
                 ),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12.0),
-            child: SizedBox(
-              width: double.infinity,
-              height: 46,
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFFF87171),
-                  side: BorderSide(
-                    color: const Color(0xFFF87171).withValues(alpha: 0.45),
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                icon: const Icon(Icons.exit_to_app_rounded, size: 19),
-                label: const Text(
-                  'Ligden Çık',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
-                ),
-                onPressed: onLigdenCik,
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -2984,7 +2962,7 @@ class _LobiSekmesi extends StatelessWidget {
 }
 
 /// ========================================================
-/// 2. OYUNCU PAZARI SEKMESİ (Lig İçi Görünüm)
+/// 2. OYUNCU PAZARI SEKMESİ (Tek Bakiye: users/{uid}.birlik)
 /// ========================================================
 class _OyuncuPazariSekmesi extends StatelessWidget {
   final String ligId;
@@ -3036,10 +3014,11 @@ class _OyuncuPazariSekmesi extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<LigBelgesi>(
-      stream: LigServisi.benimTakim(ligId),
-      builder: (context, takimSnap) {
+      stream: LigServisi.kullaniciProfiliStream(),
+      builder: (context, profilSnap) {
         final butce =
-            (takimSnap.data?.data()?['butce'] as num?)?.toDouble() ?? 0.0;
+            (profilSnap.data?.data()?['birlik'] as num?)?.toDouble() ??
+                LigServisi.baslangicButcesi;
 
         return StreamBuilder<LigSorgusu>(
           stream: LigServisi.benimOyuncularim(ligId),
