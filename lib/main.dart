@@ -5,9 +5,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
+import 'package:onbirlik/pages/ana_sayfa.dart';
 import 'firebase_options.dart';
-import 'lig_sayfalari.dart';
 import 'lig_servisi.dart';
 import 'reklam_servisi.dart';
 import 'screens/auth_screens.dart';
